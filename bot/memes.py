@@ -3,8 +3,8 @@ video or a GIF, mine or anyone's — gets a reply with buttons 1–5, plus a
 joke button if one is set. The average is in the message and changes with
 every click, on one line with a bar. ".top" shows the week's best memes and authors, and every
 Sunday afternoon each chat gets it by itself. ".stats" is the same chat's
-all-time numbers: the top memes, who pressed the joke how often, authors,
-raters.
+all-time numbers: the top memes, who pressed the joke how often (for each
+text the button had: it changes from week to week), authors, raters.
 
 A userbot can't send buttons, so it sends the message through the panel
 bot's inline mode ("via @bot"): the panel bot doesn't have to be in the
@@ -266,10 +266,14 @@ def format_stats(journal: Journal, chat_id: int, joke: str = "") -> str:
             url = link(chat_id, meme_id)
             lines.append(f"{place}. {score:.1f}/{TOP_SCORE} — {author} ({votes(voters)})" + (f" {url}" if url else ""))
 
-    pressers = journal.joke_pressers(chat_id, limit=STATS_LIMIT)
-    if pressers:
-        lines += ["", f"🫵 Кто жал «{joke}»" if joke else "🫵 Кто жал шуточную кнопку"]
-        lines += [f"{place}. {name} ×{count}" for place, (name, count) in enumerate(pressers, 1)]
+    by_text: dict[str, list[tuple[str, int]]] = {}
+    for text, name, count in journal.joke_pressers(chat_id):
+        by_text.setdefault(text, []).append((name, count))
+    for text, pressers in by_text.items():
+        total = sum(count for _, count in pressers)
+        title = f"«{text}»" if text else f"«{joke}»" if joke and len(by_text) == 1 else "шуточную кнопку"
+        lines += ["", f"🫵 Кто жал {title} — {total}"]
+        lines += [f"{place}. {name} ×{count}" for place, (name, count) in enumerate(pressers[:STATS_LIMIT], 1)]
 
     lines += ["", "👑 Авторы"]
     for place, (author, count, avg) in enumerate(journal.meme_authors(chat_id, limit=STATS_LIMIT), 1):
@@ -493,7 +497,7 @@ class MemeRatings:
                 voter = None
             name = getattr(voter, "first_name", None) or (utils.get_display_name(voter) if voter else "")
             if choice == "j":
-                pressed = self.journal.toggle_meme_joke(token, event.sender_id, name)
+                pressed = self.journal.toggle_meme_joke(token, event.sender_id, name, self.joke)
                 toast = random.choice(JOKE_TOASTS if pressed else JOKE_UNDO_TOASTS)
             else:
                 score = int(choice)

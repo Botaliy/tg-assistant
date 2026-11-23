@@ -318,11 +318,11 @@ def test_stats_for_all_time(tmp_path):
     scored(journal, chat, 3, 1, "Вася", 200 * day, [5])  # one vote: not in the top
     scored(journal, chat, 4, 3, "Оля", 300 * day, [], repeat_of=a)
     journal.add_meme(9, 5, 1, 1, "Чужой", ts=day)  # another chat
-    journal.toggle_meme_joke(a, 101, "Оля")  # voted too, named now
-    journal.toggle_meme_joke(b, 101, "Оля")
-    journal.toggle_meme_joke(b, 100)  # an old press without a name: the name comes from Петя's votes
-    journal.toggle_meme_joke(a, 300)  # pressed and nothing else: nobody knows who
-    journal.toggle_meme_joke(b, 300)
+    journal.toggle_meme_joke(a, 101, "Оля", "Ору")  # voted too, named now
+    journal.toggle_meme_joke(b, 101, "Оля", "Жиза")  # the joke changed by then
+    journal.toggle_meme_joke(b, 100, text="Жиза")  # no name: it comes from Петя's votes
+    journal.toggle_meme_joke(a, 300)  # an old press, no text, nobody knows who
+    journal.toggle_meme_joke(b, 300, text="Жиза")
     journal.toggle_meme_joke(b, 300)  # and took it back
     assert format_stats(journal, chat, "Ору") == "\n".join([
         "📊 Мемы за всё время: 4 мема, 8 оценок, 🫵 4, 🔁 1 баян",
@@ -331,10 +331,15 @@ def test_stats_for_all_time(tmp_path):
         "1. 4.7/5 — Вася (3 голоса) https://t.me/c/1234/1",
         "2. 3.0/5 — Петя (4 голоса) https://t.me/c/1234/2",
         "",
-        "🫵 Кто жал «Ору»",
-        "1. Оля ×2",
+        "🫵 Кто жал шуточную кнопку — 1",
+        "1. кто-то ×1",
+        "",
+        "🫵 Кто жал «Ору» — 1",
+        "1. Оля ×1",
+        "",
+        "🫵 Кто жал «Жиза» — 2",
+        "1. Оля ×1",
         "2. Петя ×1",
-        "3. кто-то ×1",
         "",
         "👑 Авторы",
         "1. Вася — 2 мема, 4.8 в среднем",

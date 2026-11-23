@@ -115,6 +115,7 @@ class Journal:
             ("memes", "inline_id BLOB"),
             ("memes", "closed INTEGER NOT NULL DEFAULT 0"),
             ("meme_votes", "name TEXT NOT NULL DEFAULT ''"),
+            ("meme_votes", "joke_text TEXT"),
         ):
             try:
                 self.db.execute(f"ALTER TABLE {table} ADD COLUMN {column}")
@@ -276,13 +277,15 @@ class Journal:
             (token, user_id, score, name),
         )
 
-    def toggle_meme_joke(self, token: int, user_id: int, name: str = "") -> bool:
-        """Returns whether the joke is now pressed by this person."""
+    def toggle_meme_joke(self, token: int, user_id: int, name: str = "", text: str = "") -> bool:
+        """Returns whether the joke is now pressed by this person. text: what
+        the button said, the joke changes from week to week."""
         self.db.execute(
-            "INSERT INTO meme_votes (token, user_id, joke, name) VALUES (?, ?, 1, ?) "
+            "INSERT INTO meme_votes (token, user_id, joke, name, joke_text) VALUES (?, ?, 1, ?, NULLIF(?, '')) "
             "ON CONFLICT (token, user_id) DO UPDATE SET joke = 1 - joke, "
-            "name = CASE WHEN excluded.name != '' THEN excluded.name ELSE name END",
-            (token, user_id, name),
+            "name = CASE WHEN excluded.name != '' THEN excluded.name ELSE name END, "
+            "joke_text = COALESCE(excluded.joke_text, joke_text)",
+            (token, user_id, name, text),
         )
         row = self.db.execute(
             "SELECT joke FROM meme_votes WHERE token = ? AND user_id = ?", (token, user_id),
@@ -362,15 +365,20 @@ class Journal:
         ).fetchone()
         return memes, repeats, scores, jokes
 
-    def joke_pressers(self, chat_id: int, since: float = 0, limit: int = 10) -> list[tuple[str, int]]:
-        """Who pressed the joke button and how many times, the most first. The
-        name comes from any vote of theirs: old presses were saved without one."""
+    def joke_pressers(self, chat_id: int, since: float = 0) -> list[tuple[str, str, int]]:
+        """Who pressed the joke button and how many times, for each text it had:
+        text ("": not saved), name, presses; the oldest text first, the most
+        presses first within it. The name comes from any vote of theirs: old
+        presses were saved without one."""
         return self.db.execute(
-            "SELECT COALESCE(NULLIF((SELECT MAX(name) FROM meme_votes n WHERE n.user_id = v.user_id), ''), 'кто-то'), "
-            "SUM(v.joke) FROM meme_votes v JOIN memes m ON m.token = v.token "
-            "WHERE m.chat_id = ? AND m.ts >= ? GROUP BY v.user_id HAVING SUM(v.joke) > 0 "
-            "ORDER BY SUM(v.joke) DESC, 1 LIMIT ?",
-            (chat_id, since, limit),
+            "SELECT text, name, presses FROM ("
+            "  SELECT COALESCE(v.joke_text, '') AS text, "
+            "  COALESCE(NULLIF((SELECT MAX(name) FROM meme_votes n WHERE n.user_id = v.user_id), ''), 'кто-то') AS name, "
+            "  SUM(v.joke) AS presses, MIN(MIN(m.ts)) OVER (PARTITION BY COALESCE(v.joke_text, '')) AS first "
+            "  FROM meme_votes v JOIN memes m ON m.token = v.token "
+            "  WHERE m.chat_id = ? AND m.ts >= ? AND v.joke = 1 GROUP BY text, v.user_id"
+            ") ORDER BY first, text, presses DESC, name",
+            (chat_id, since),
         ).fetchall()
 
     def meme_authors(self, chat_id: int, since: float = 0, limit: int = 10) -> list[tuple[str, int, float | None]]:
