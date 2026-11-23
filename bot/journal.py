@@ -365,7 +365,9 @@ class Journal:
         ).fetchone()
         return memes, repeats, scores, jokes
 
-    def joke_pressers(self, chat_id: int, since: float = 0) -> list[tuple[str, str, int]]:
+    def joke_pressers(
+        self, chat_id: int, since: float = 0, until: float = float("inf"),
+    ) -> list[tuple[str, str, int]]:
         """Who pressed the joke button and how many times, for each text it had:
         text ("": not saved), name, presses; the oldest text first, the most
         presses first within it. The name comes from any vote of theirs: old
@@ -376,9 +378,9 @@ class Journal:
             "  COALESCE(NULLIF((SELECT MAX(name) FROM meme_votes n WHERE n.user_id = v.user_id), ''), 'кто-то') AS name, "
             "  SUM(v.joke) AS presses, MIN(MIN(m.ts)) OVER (PARTITION BY COALESCE(v.joke_text, '')) AS first "
             "  FROM meme_votes v JOIN memes m ON m.token = v.token "
-            "  WHERE m.chat_id = ? AND m.ts >= ? AND v.joke = 1 GROUP BY text, v.user_id"
+            "  WHERE m.chat_id = ? AND m.ts >= ? AND m.ts < ? AND v.joke = 1 GROUP BY text, v.user_id"
             ") ORDER BY first, text, presses DESC, name",
-            (chat_id, since),
+            (chat_id, since, until),
         ).fetchall()
 
     def meme_authors(self, chat_id: int, since: float = 0, limit: int = 10) -> list[tuple[str, int, float | None]]:

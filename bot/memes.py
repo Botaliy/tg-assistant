@@ -1,7 +1,8 @@
 """Meme ratings (".memes"): in the chats I picked, every meme — a photo, a
 video or a GIF, mine or anyone's — gets a reply with buttons 1–5, plus a
 joke button if one is set. The average is in the message and changes with
-every click, on one line with a bar. ".top" shows the week's best memes and authors, and every
+every click, on one line with a bar. ".joke" in the panel changes the joke
+button's text (it changes after each weekly top). ".top" shows the week's best memes and authors, and every
 Sunday afternoon each chat gets it by itself. ".stats" is the same chat's
 all-time numbers: the top memes, who pressed the joke how often (for each
 text the button had: it changes from week to week), authors, raters.
@@ -227,10 +228,54 @@ def format_top(journal: Journal, chat_id: int, now: float, joke: str = "") -> st
     lines.append("👑 Лучшие авторы")
     for place, (author, score, count) in enumerate(journal.best_meme_authors(chat_id, since), 1):
         lines.append(f"{place}. {author} — {score:.1f} в среднем, {count} {plural(count, 'мем', 'мема', 'мемов')}")
+    jokes = joke_week(journal, chat_id, since, joke)
+    if jokes:
+        lines += ["", *jokes]
     awards = nominations(journal, chat_id, since, joke)
     if awards:
         lines += ["", "🎖 Номинации", *awards]
     return "\n".join(lines)
+
+
+def joke_week(journal: Journal, chat_id: int, since: float, joke: str = "") -> list[str]:
+    """The week's joke button for the top: who pressed it how often (for each
+    text it had, the joke changes after the top), and how that compares with
+    the week before."""
+    week: dict[str, list[tuple[str, int]]] = {}
+    for text, name, count in journal.joke_pressers(chat_id, since):
+        week.setdefault(text or joke, []).append((name, count))
+    if not week:
+        return []
+    lines = []
+    for text, pressers in week.items():
+        total = sum(count for _, count in pressers)
+        if lines:
+            lines.append("")
+        lines.append(f"🫵 «{text}» за неделю — {total}" if text else f"🫵 Шуточная кнопка за неделю — {total}")
+        lines += [f"{place}. {name} ×{count}" for place, (name, count) in enumerate(pressers[:STATS_LIMIT], 1)]
+
+    now, before = {}, {}
+    for _, name, count in journal.joke_pressers(chat_id, since):
+        now[name] = now.get(name, 0) + count
+    for _, name, count in journal.joke_pressers(chat_id, since - TOP_DAYS * 86400, since):
+        before[name] = before.get(name, 0) + count
+    if not before:
+        return lines  # the first week: nothing to compare with
+    trends = []
+    delta = {name: now.get(name, 0) - before.get(name, 0) for name in now.keys() | before.keys()}
+    up = max((n for n in delta if before.get(n) and delta[n] >= 2), key=lambda n: (delta[n], n), default=None)
+    if up:
+        trends.append(f"📈 {up} разгоняется: {before[up]} → {now[up]}")
+    down = min((n for n in delta if now.get(n) and delta[n] <= -2), key=lambda n: (delta[n], n), default=None)
+    if down:
+        trends.append(f"📉 {down} подустал: {before[down]} → {now[down]}")
+    for name in sorted(n for n in before if before[n] >= 2 and not now.get(n)):
+        trends.append(f"👻 {name} пропал: {before[name]} → 0. Видимо, это было личное")
+    for name in sorted(n for n in now if now[n] >= 2 and not before.get(n)):
+        trends.append(f"🆕 {name} впервые в деле: сразу ×{now[name]}")
+    if trends:
+        lines += ["", "Против прошлой недели:", *trends]
+    return lines
 
 
 def nominations(journal: Journal, chat_id: int, since: float, joke: str = "") -> list[str]:
@@ -319,7 +364,7 @@ class MemeRatings:
         self.journal = journal
         self.bot_username = bot_username
         self.notify = notify
-        self.joke = joke
+        self._joke = joke  # MEME_JOKE_BUTTON: ".joke" in the panel wins over it
         self.rich = rich
         self.top_hour = top_hour
         self.tz = tz
@@ -330,6 +375,25 @@ class MemeRatings:
         self._sending: set[int] = set()
         self._sent: set[tuple[int, int]] = set()
         self._bot: TelegramClient | None = None  # the panel bot, once set up
+
+    @property
+    def joke(self) -> str:
+        """The joke button's text now; "" = no button."""
+        return self._joke if self.store.meme_joke is None else self.store.meme_joke
+
+    def set_joke(self, text: str) -> str:
+        """".joke": a new text for the button ("-" = none); the answer for the panel."""
+        old = self.joke
+        new = "" if text == "-" else text
+        self.store.set_meme_joke(new)
+        if not new:
+            return "Шуточной кнопки больше нет" if old else "Шуточной кнопки и не было"
+        if new == old:
+            return f"Шуточная кнопка и так «{new}»"
+        return (
+            f"Шуточная кнопка теперь «{new}»" + (f" (была «{old}»)" if old else "")
+            + ". Нажатия считаются под новым текстом, старые остаются за прежним"
+        )
 
     def is_own(self, event) -> bool:
         """Whether an outgoing message is a rating or a top from here, not mine."""

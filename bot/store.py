@@ -41,6 +41,9 @@ class Store:
         self.insult_filter: dict[int, str] = {}
         # Chats where every meme gets 1–5 buttons (".memes"): chat id -> label.
         self.memes: dict[int, str] = {}
+        # The joke button's text, set from the panel (".joke"): wins over
+        # MEME_JOKE_BUTTON; "" = no button; None = MEME_JOKE_BUTTON decides.
+        self.meme_joke: str | None = None
         # Whether the userbot has already pressed /start in the panel bot for me.
         self.panel_started = False
         self.ai_chats: dict[int, AiChat] = {}
@@ -61,6 +64,7 @@ class Store:
             self.muted = {int(c): label for c, label in data.get("muted", {}).items()}
             self.insult_filter = {int(c): label for c, label in data.get("insult_filter", {}).items()}
             self.memes = {int(c): label for c, label in data.get("memes", {}).items()}
+            self.meme_joke = data.get("meme_joke")
             self.panel_started = data.get("panel_started", False)
             fields = set(AiChat.__dataclass_fields__)
             self.ai_chats = {
@@ -166,6 +170,10 @@ class Store:
         self.save()
         return True
 
+    def set_meme_joke(self, text: str) -> None:
+        self.meme_joke = text
+        self.save()
+
     def set_ai_enabled(self, enabled: bool) -> None:
         self.ai_enabled = enabled
         self.save()
@@ -220,6 +228,7 @@ class Store:
             "muted": {str(c): label for c, label in sorted(self.muted.items())},
             "insult_filter": {str(c): label for c, label in sorted(self.insult_filter.items())},
             "memes": {str(c): label for c, label in sorted(self.memes.items())},
+            "meme_joke": self.meme_joke,
             "ai_enabled": self.ai_enabled,
             "ai_chats": {str(c): asdict(a) for c, a in sorted(self.ai_chats.items())},
             "ai_blocked": sorted(self.ai_blocked),

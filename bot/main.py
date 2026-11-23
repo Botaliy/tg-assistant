@@ -165,6 +165,15 @@ class Assistant:
         ".del" as a reply needs the conversation itself and is handled by the
         userbot; here ".del" is only ".del @user N".
         """
+        if cmd.name == "joke":
+            if self.memes is None:
+                return error("Оценка мемов ещё не запустилась")
+            # The text may start like a target ("@вася лох"): it's all text here.
+            text = " ".join(part for part in (cmd.target, cmd.arg) if part)
+            if not text:
+                joke = self.memes.joke
+                return Answer(f"Шуточная кнопка: «{joke}»" if joke else "Шуточной кнопки нет. Задать: .joke текст")
+            return Answer(self.memes.set_joke(text))
         if cmd.target:
             try:
                 chat_id, label = await self.resolve(cmd.target)

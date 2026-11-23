@@ -18,7 +18,7 @@ from bot.rules import DELETE, REPLY
 from bot.store import DEEPSEEK, Store
 
 PREFIX = "."
-NAMES = {"help", "del", "mute", "unmute", "reply", "filter", "rules", "unrule", "ai", "noai", "persona", "ans", "reset", "model", "usage", "draft", "sum", "backup", "memes", "top", "stats"}
+NAMES = {"help", "del", "mute", "unmute", "reply", "filter", "rules", "unrule", "ai", "noai", "persona", "ans", "reset", "model", "usage", "draft", "sum", "backup", "memes", "top", "stats", "joke"}
 NO_AI = "ИИ выключен: впиши ANTHROPIC_API_KEY в .env на сервере и перезапусти бота"
 NO_DEEPSEEK = "DeepSeek не настроен: впиши DEEPSEEK_API_KEY в .env на сервере и перезапусти бота"
 # What ".model" understands; None is Claude.
@@ -29,7 +29,7 @@ MODELS = {"deepseek": DEEPSEEK, "ds": DEEPSEEK, "claude": None, "-": None}
 MAX_DRAFT_CONTEXT = 50
 # ".sum N" reads at most this many messages.
 MAX_SUM = 300
-OUTPUT_COMMANDS = {"help", "rules", "persona", "model", "usage", "top", "stats"}
+OUTPUT_COMMANDS = {"help", "rules", "persona", "model", "usage", "top", "stats", "joke"}
 
 HELP = """Всё есть на кнопках в /menu. Перешли сюда сообщение человека, и появятся кнопки для него.
 
@@ -57,6 +57,7 @@ HELP = """Всё есть на кнопках в /menu. Перешли сюда 
 .sum @чат [N] — выжимка непрочитанного в чате (или последних N сообщений, до 300) сюда
 .memes @чат / .memes @чат off — кнопки «Оцени мем 1–5» под каждым мемом там / перестать
 .top @чат — лучшие мемы и авторы там за неделю
+.joke текст — новый текст шуточной кнопки под мемами (без текста — показать, «-» — убрать кнопку)
 .stats @чат — статистика мемов там за всё время: топ, кто жал шуточную кнопку, авторы, оценщики
 .backup — прислать сюда копию правил и базы
 Вместо @user можно +телефон из контактов или #id из .rules.

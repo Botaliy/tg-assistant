@@ -7,7 +7,7 @@ from telethon import types
 from bot import commands
 from bot.journal import Journal
 from bot.memes import (
-    MemeRatings, MemeView, ago, bar, card, format_stats, format_top, header, is_meme, joke_label, link, nominations, plural, verdict,
+    MemeRatings, MemeView, ago, bar, card, format_stats, format_top, header, is_meme, joke_label, joke_week, link, nominations, plural, verdict,
 )
 from bot.store import Store
 
@@ -414,6 +414,40 @@ def test_a_repost_is_called_out_and_the_author_rating_themselves_gets_a_smirk(tm
     assert ratings.view(again, now=journal.get_meme(first)[1] + 2 * 86400).repeat.startswith("🔁 Баян · 2 дня")
 
 
+def test_the_joke_week_in_the_top(tmp_path):
+    journal = Journal(tmp_path / "assistant.db")
+    now, day = 30 * 86400, 86400
+    old = [scored(journal, 5, i, 1, "Вася", now - 10 * day, [5]) for i in range(1, 5)]
+    new = [scored(journal, 5, i, 1, "Вася", now - day, [5]) for i in range(5, 10)]
+    presses = {  # user: (name, presses last week, this week)
+        300: ("Саша", 1, 5), 301: ("Макс", 4, 1), 302: ("Оппа", 3, 0), 303: ("Аля", 0, 2), 304: ("Ти", 1, 1),
+    }
+    for user, (name, before, after) in presses.items():
+        for token in old[:before]:
+            journal.toggle_meme_joke(token, user, name, "Тимофей")
+        for token in new[:after]:
+            journal.toggle_meme_joke(token, user, name, "Холмс")
+    assert joke_week(journal, 5, now - 7 * day, "Холмс") == [
+        "🫵 «Холмс» за неделю — 9",
+        "1. Саша ×5",
+        "2. Аля ×2",
+        "3. Макс ×1",
+        "4. Ти ×1",
+        "",
+        "Против прошлой недели:",
+        "📈 Саша разгоняется: 1 → 5",
+        "📉 Макс подустал: 4 → 1",
+        "👻 Оппа пропал: 3 → 0. Видимо, это было личное",
+        "🆕 Аля впервые в деле: сразу ×2",
+    ]
+    # Two texts in the window: a list for each; nothing before them to compare with.
+    both = joke_week(journal, 5, now - 14 * day, "Холмс")
+    assert [line for line in both if line.startswith("🫵")] == ["🫵 «Тимофей» за неделю — 9", "🫵 «Холмс» за неделю — 9"]
+    assert "Против прошлой недели:" not in both
+    # A quiet week: no block at all.
+    assert joke_week(journal, 5, now) == []
+
+
 def test_nominations(tmp_path):
     journal = Journal(tmp_path / "assistant.db")
     now, day = 30 * 86400, 86400
@@ -493,3 +527,34 @@ def test_a_text_with_the_joke_in_it_is_rated_too(tmp_path):
     plain, userbot, _, _, _ = make(tmp_path / "x", joke="")
     asyncio.run(plain.on_message(message(photo=False, raw_text="что угодно")))
     assert userbot.clicks == []
+
+
+def test_the_joke_changes_from_the_panel(tmp_path):
+    ratings, userbot, bot, journal, _ = make(tmp_path, joke="Тимофей")
+    assert ratings.joke == "Тимофей"  # MEME_JOKE_BUTTON until ".joke"
+    assert ratings.set_joke("Холмс").startswith("Шуточная кнопка теперь «Холмс» (была «Тимофей»)")
+    assert ratings.set_joke("Холмс") == "Шуточная кнопка и так «Холмс»"
+    assert Store(tmp_path / "rules.json").meme_joke == "Холмс"  # survives a restart
+
+    asyncio.run(ratings.on_message(message(msg_id=1)))
+    token = token_of(userbot)
+    asyncio.run(bot.handlers[-1](Click(f"mr:{token}:j", 21)))
+    assert journal.joke_pressers(5) == [("Холмс", "Петя", 1)]  # the press keeps the text and the name
+
+    assert ratings.set_joke("-") == "Шуточной кнопки больше нет"
+    assert ratings.joke == "" and not ratings.mentions_joke(SimpleNamespace(raw_text="холмс"))
+    assert ratings.set_joke("-") == "Шуточной кнопки и не было"
+
+
+def test_joke_command(tmp_path):
+    from bot.main import Assistant
+
+    ratings, _, _, journal, _ = make(tmp_path, joke="Тимофей")
+    assistant = Assistant(SimpleNamespace(), ratings.store, journal, ai_available=False)
+    run = lambda text: asyncio.run(assistant.run_command(commands.parse(text), None, "")).text  # noqa: E731
+    assert run(".joke").startswith("Оценка мемов ещё не запустилась")
+    assistant.memes = ratings
+    assert run(".joke") == "Шуточная кнопка: «Тимофей»"
+    assert run(".joke @вася лох").startswith("Шуточная кнопка теперь «@вася лох»")  # not a chat, the text
+    assert run(".joke -") == "Шуточной кнопки больше нет"
+    assert run(".joke") == "Шуточной кнопки нет. Задать: .joke текст"
