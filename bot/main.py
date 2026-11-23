@@ -205,6 +205,12 @@ class Assistant:
             if self.memes is None:
                 return error("Оценка мемов ещё не запустилась")
             return Answer(self.memes.top(chat_id))
+        if cmd.name == "stats":
+            if chat_id is None:
+                return error("Какой чат? Формат: .stats @чат")
+            if self.memes is None:
+                return error("Оценка мемов ещё не запустилась")
+            return Answer(self.memes.stats(chat_id))
         if cmd.name == "sum":
             if chat_id is None:
                 return error("Какой чат? Формат: .sum @чат [N]")
@@ -265,6 +271,9 @@ def setup_userbot(
             elif cmd.name == "top" and not cmd.target and memes is not None:
                 # Typed in the chat: the top is for everyone there, not for the panel.
                 await memes.send(event.chat_id, message=memes.top(event.chat_id), link_preview=False)
+                return
+            elif cmd.name == "stats" and not cmd.target and memes is not None:
+                await memes.send(event.chat_id, message=memes.stats(event.chat_id), link_preview=False)
                 return
             elif cmd.name == "del" and not cmd.target:
                 count = commands.parse_del_count(cmd.arg)

@@ -18,7 +18,7 @@ from bot.rules import DELETE, REPLY
 from bot.store import DEEPSEEK, Store
 
 PREFIX = "."
-NAMES = {"help", "del", "mute", "unmute", "reply", "filter", "rules", "unrule", "ai", "noai", "persona", "ans", "reset", "model", "usage", "draft", "sum", "backup", "memes", "top"}
+NAMES = {"help", "del", "mute", "unmute", "reply", "filter", "rules", "unrule", "ai", "noai", "persona", "ans", "reset", "model", "usage", "draft", "sum", "backup", "memes", "top", "stats"}
 NO_AI = "ИИ выключен: впиши ANTHROPIC_API_KEY в .env на сервере и перезапусти бота"
 NO_DEEPSEEK = "DeepSeek не настроен: впиши DEEPSEEK_API_KEY в .env на сервере и перезапусти бота"
 # What ".model" understands; None is Claude.
@@ -29,7 +29,7 @@ MODELS = {"deepseek": DEEPSEEK, "ds": DEEPSEEK, "claude": None, "-": None}
 MAX_DRAFT_CONTEXT = 50
 # ".sum N" reads at most this many messages.
 MAX_SUM = 300
-OUTPUT_COMMANDS = {"help", "rules", "persona", "model", "usage", "top"}
+OUTPUT_COMMANDS = {"help", "rules", "persona", "model", "usage", "top", "stats"}
 
 HELP = """Всё есть на кнопках в /menu. Перешли сюда сообщение человека, и появятся кнопки для него.
 
@@ -57,6 +57,7 @@ HELP = """Всё есть на кнопках в /menu. Перешли сюда 
 .sum @чат [N] — выжимка непрочитанного в чате (или последних N сообщений, до 300) сюда
 .memes @чат / .memes @чат off — кнопки «Оцени мем 1–5» под каждым мемом там / перестать
 .top @чат — лучшие мемы и авторы там за неделю
+.stats @чат — статистика мемов там за всё время: топ, кто жал шуточную кнопку, авторы, оценщики
 .backup — прислать сюда копию правил и базы
 Вместо @user можно +телефон из контактов или #id из .rules.
 
@@ -69,6 +70,7 @@ HELP = """Всё есть на кнопках в /menu. Перешли сюда 
 .filter ai / .filter ai off — Claude удаляет оскорбления в этом чате / перестать
 .memes / .memes off — кнопки «Оцени мем 1–5» под каждым мемом в этом чате / перестать
 .top — лучшие мемы и авторы недели, прямо в этот чат
+.stats — статистика мемов этого чата за всё время, прямо в этот чат
 .sum [N] — выжимка последних N сообщений чата в пульт (без N — непрочитанного)
 .ai on / .ai off — включить / выключить ИИ только в этом чате (.ai off = .noai)
 .model deepseek / .model claude — чем ИИ отвечает в этом чате

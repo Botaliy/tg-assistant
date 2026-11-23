@@ -7,7 +7,7 @@ from telethon import types
 from bot import commands
 from bot.journal import Journal
 from bot.memes import (
-    MemeRatings, MemeView, ago, bar, card, format_top, header, is_meme, joke_label, link, nominations, plural, verdict,
+    MemeRatings, MemeView, ago, bar, card, format_stats, format_top, header, is_meme, joke_label, link, nominations, plural, verdict,
 )
 from bot.store import Store
 
@@ -307,6 +307,53 @@ def test_top_of_the_week(tmp_path):
         "🤡 Щедрая душа: Петя — ставит в среднем 7.8",
     ])
     assert format_top(journal, 5, now) == "За неделю ещё ни один мем не получил оценок"
+
+
+def test_stats_for_all_time(tmp_path):
+    journal = Journal(tmp_path / "assistant.db")
+    day = 86400
+    chat = -1001234
+    a = scored(journal, chat, 1, 1, "Вася", 1 * day, [5, 5, 4])
+    b = scored(journal, chat, 2, 2, "Петя", 100 * day, [3, 4, 2, 3])
+    scored(journal, chat, 3, 1, "Вася", 200 * day, [5])  # one vote: not in the top
+    scored(journal, chat, 4, 3, "Оля", 300 * day, [], repeat_of=a)
+    journal.add_meme(9, 5, 1, 1, "Чужой", ts=day)  # another chat
+    journal.toggle_meme_joke(a, 101, "Оля")  # voted too, named now
+    journal.toggle_meme_joke(b, 101, "Оля")
+    journal.toggle_meme_joke(b, 100)  # an old press without a name: the name comes from Петя's votes
+    journal.toggle_meme_joke(a, 300)  # pressed and nothing else: nobody knows who
+    journal.toggle_meme_joke(b, 300)
+    journal.toggle_meme_joke(b, 300)  # and took it back
+    assert format_stats(journal, chat, "Ору") == "\n".join([
+        "📊 Мемы за всё время: 4 мема, 8 оценок, 🫵 4, 🔁 1 баян",
+        "",
+        "🏆 Самые топовые (от 3 голосов)",
+        "1. 4.7/5 — Вася (3 голоса) https://t.me/c/1234/1",
+        "2. 3.0/5 — Петя (4 голоса) https://t.me/c/1234/2",
+        "",
+        "🫵 Кто жал «Ору»",
+        "1. Оля ×2",
+        "2. Петя ×1",
+        "3. кто-то ×1",
+        "",
+        "👑 Авторы",
+        "1. Вася — 2 мема, 4.8 в среднем",
+        "2. Петя — 1 мем, 3.0 в среднем",
+        "3. Оля — 1 мем",
+        "",
+        "🗳 Кто сколько оценил",
+        "1. Петя — 3 оценки, ставит 4.3",
+        "2. Оля — 2 оценки, ставит 4.5",
+        "3. Вася — 2 оценки, ставит 3.0",
+        "4. Тимофей — 1 оценка, ставит 3.0",
+        "",
+        "🔁 Главный баянист: Оля ×1",
+    ])
+    assert format_stats(journal, 777) == "Тут ещё не было ни одного мема"
+
+
+def test_stats_command(tmp_path):
+    assert "stats" in commands.NAMES and "stats" in commands.OUTPUT_COMMANDS
 
 
 def test_weekly_top_on_sunday_afternoon_once(tmp_path):

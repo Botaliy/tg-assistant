@@ -276,12 +276,13 @@ class Journal:
             (token, user_id, score, name),
         )
 
-    def toggle_meme_joke(self, token: int, user_id: int) -> bool:
+    def toggle_meme_joke(self, token: int, user_id: int, name: str = "") -> bool:
         """Returns whether the joke is now pressed by this person."""
         self.db.execute(
-            "INSERT INTO meme_votes (token, user_id, joke) VALUES (?, ?, 1) "
-            "ON CONFLICT (token, user_id) DO UPDATE SET joke = 1 - joke",
-            (token, user_id),
+            "INSERT INTO meme_votes (token, user_id, joke, name) VALUES (?, ?, 1, ?) "
+            "ON CONFLICT (token, user_id) DO UPDATE SET joke = 1 - joke, "
+            "name = CASE WHEN excluded.name != '' THEN excluded.name ELSE name END",
+            (token, user_id, name),
         )
         row = self.db.execute(
             "SELECT joke FROM meme_votes WHERE token = ? AND user_id = ?", (token, user_id),
@@ -295,14 +296,17 @@ class Journal:
         ).fetchone()
         return avg, voters, jokes
 
-    def best_memes(self, chat_id: int, since: float, limit: int = 3) -> list[tuple[int, str, float, int]]:
-        """Scored memes since a time, the best first: meme id, author, average, voters."""
+    def best_memes(
+        self, chat_id: int, since: float, limit: int = 3, min_voters: int = 1,
+    ) -> list[tuple[int, str, float, int]]:
+        """Memes scored by at least min_voters since a time, the best first:
+        meme id, author, average, voters."""
         return self.db.execute(
             "SELECT m.meme_id, m.author, AVG(v.score), COUNT(v.score) FROM memes m "
             "JOIN meme_votes v ON v.token = m.token AND v.score IS NOT NULL "
-            "WHERE m.chat_id = ? AND m.ts >= ? GROUP BY m.token "
+            "WHERE m.chat_id = ? AND m.ts >= ? GROUP BY m.token HAVING COUNT(v.score) >= ? "
             "ORDER BY AVG(v.score) DESC, COUNT(v.score) DESC, m.ts LIMIT ?",
-            (chat_id, since, limit),
+            (chat_id, since, min_voters, limit),
         ).fetchall()
 
     def best_meme_authors(self, chat_id: int, since: float, limit: int = 3) -> list[tuple[str, float, int]]:
@@ -343,6 +347,53 @@ class Journal:
             "GROUP BY COALESCE(author_id, author) ORDER BY COUNT(*) DESC LIMIT 1",
             (chat_id, since),
         ).fetchone()
+
+    # All-time stats (".stats").
+
+    def meme_totals(self, chat_id: int, since: float = 0) -> tuple[int, int, int, int]:
+        """Memes, repeats among them, scores given, joke presses."""
+        memes, repeats = self.db.execute(
+            "SELECT COUNT(*), COUNT(repeat_of) FROM memes WHERE chat_id = ? AND ts >= ?", (chat_id, since),
+        ).fetchone()
+        scores, jokes = self.db.execute(
+            "SELECT COUNT(v.score), COALESCE(SUM(v.joke), 0) FROM meme_votes v JOIN memes m ON m.token = v.token "
+            "WHERE m.chat_id = ? AND m.ts >= ?",
+            (chat_id, since),
+        ).fetchone()
+        return memes, repeats, scores, jokes
+
+    def joke_pressers(self, chat_id: int, since: float = 0, limit: int = 10) -> list[tuple[str, int]]:
+        """Who pressed the joke button and how many times, the most first. The
+        name comes from any vote of theirs: old presses were saved without one."""
+        return self.db.execute(
+            "SELECT COALESCE(NULLIF((SELECT MAX(name) FROM meme_votes n WHERE n.user_id = v.user_id), ''), 'кто-то'), "
+            "SUM(v.joke) FROM meme_votes v JOIN memes m ON m.token = v.token "
+            "WHERE m.chat_id = ? AND m.ts >= ? GROUP BY v.user_id HAVING SUM(v.joke) > 0 "
+            "ORDER BY SUM(v.joke) DESC, 1 LIMIT ?",
+            (chat_id, since, limit),
+        ).fetchall()
+
+    def meme_authors(self, chat_id: int, since: float = 0, limit: int = 10) -> list[tuple[str, int, float | None]]:
+        """Authors by how many memes they posted: author, memes, the average of
+        their memes' averages (None: nobody scored them)."""
+        return self.db.execute(
+            "SELECT MAX(author), COUNT(*), AVG(score) FROM ("
+            "  SELECT m.author_id, m.author, AVG(v.score) AS score FROM memes m "
+            "  LEFT JOIN meme_votes v ON v.token = m.token AND v.score IS NOT NULL "
+            "  WHERE m.chat_id = ? AND m.ts >= ? GROUP BY m.token"
+            ") GROUP BY COALESCE(author_id, author) ORDER BY COUNT(*) DESC, AVG(score) DESC LIMIT ?",
+            (chat_id, since, limit),
+        ).fetchall()
+
+    def meme_raters(self, chat_id: int, since: float = 0, limit: int = 10) -> list[tuple[str, int, float]]:
+        """Who scored memes the most: name, scores given, the average they give."""
+        return self.db.execute(
+            "SELECT COALESCE(NULLIF(MAX(v.name), ''), 'кто-то'), COUNT(*), AVG(v.score) "
+            "FROM meme_votes v JOIN memes m ON m.token = v.token "
+            "WHERE m.chat_id = ? AND m.ts >= ? AND v.score IS NOT NULL "
+            "GROUP BY v.user_id ORDER BY COUNT(*) DESC, AVG(v.score) DESC LIMIT ?",
+            (chat_id, since, limit),
+        ).fetchall()
 
     # Tokens and money.
 

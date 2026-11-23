@@ -2,7 +2,9 @@
 video or a GIF, mine or anyone's — gets a reply with buttons 1–5, plus a
 joke button if one is set. The average is in the message and changes with
 every click, on one line with a bar. ".top" shows the week's best memes and authors, and every
-Sunday afternoon each chat gets it by itself.
+Sunday afternoon each chat gets it by itself. ".stats" is the same chat's
+all-time numbers: the top memes, who pressed the joke how often, authors,
+raters.
 
 A userbot can't send buttons, so it sends the message through the panel
 bot's inline mode ("via @bot"): the panel bot doesn't have to be in the
@@ -56,6 +58,10 @@ SCORES = range(1, 6)
 TOP_SCORE = SCORES[-1]
 CHECK_EVERY_SECONDS = 60
 TOP_DAYS = 7
+# ".stats": a meme makes the all-time top from this many voters, so one 5
+# doesn't beat everything; each list stops at STATS_LIMIT people or memes.
+STATS_MIN_VOTERS = 3
+STATS_LIMIT = 10
 SUNDAY = 6
 QUERY = "meme "  # the inline query: "meme <token>", or "meme <token> plain"
 PLAIN = " plain"
@@ -239,6 +245,46 @@ def nominations(journal: Journal, chat_id: int, since: float, joke: str = "") ->
     if reposter := journal.top_reposter(chat_id, since):
         awards.append(f"🔁 Баянист недели: {reposter[0]} ×{reposter[1]}")
     return awards
+
+
+def format_stats(journal: Journal, chat_id: int, joke: str = "") -> str:
+    """The ".stats" answer: the chat's memes for all time."""
+    memes, repeats, scores, jokes = journal.meme_totals(chat_id)
+    if not memes:
+        return "Тут ещё не было ни одного мема"
+    totals = [f"{memes} {plural(memes, 'мем', 'мема', 'мемов')}", f"{scores} {plural(scores, 'оценка', 'оценки', 'оценок')}"]
+    if jokes:
+        totals.append(f"🫵 {jokes}")
+    if repeats:
+        totals.append(f"🔁 {repeats} {plural(repeats, 'баян', 'баяна', 'баянов')}")
+    lines = ["📊 Мемы за всё время: " + ", ".join(totals)]
+
+    best = journal.best_memes(chat_id, 0, limit=5, min_voters=STATS_MIN_VOTERS)
+    if best:
+        lines += ["", f"🏆 Самые топовые (от {STATS_MIN_VOTERS} {plural(STATS_MIN_VOTERS, 'голоса', 'голосов', 'голосов')})"]
+        for place, (meme_id, author, score, voters) in enumerate(best, 1):
+            url = link(chat_id, meme_id)
+            lines.append(f"{place}. {score:.1f}/{TOP_SCORE} — {author} ({votes(voters)})" + (f" {url}" if url else ""))
+
+    pressers = journal.joke_pressers(chat_id, limit=STATS_LIMIT)
+    if pressers:
+        lines += ["", f"🫵 Кто жал «{joke}»" if joke else "🫵 Кто жал шуточную кнопку"]
+        lines += [f"{place}. {name} ×{count}" for place, (name, count) in enumerate(pressers, 1)]
+
+    lines += ["", "👑 Авторы"]
+    for place, (author, count, avg) in enumerate(journal.meme_authors(chat_id, limit=STATS_LIMIT), 1):
+        score = f", {avg:.1f} в среднем" if avg is not None else ""
+        lines.append(f"{place}. {author} — {count} {plural(count, 'мем', 'мема', 'мемов')}{score}")
+
+    raters = journal.meme_raters(chat_id, limit=STATS_LIMIT)
+    if raters:
+        lines += ["", "🗳 Кто сколько оценил"]
+        for place, (name, count, avg) in enumerate(raters, 1):
+            lines.append(f"{place}. {name} — {count} {plural(count, 'оценка', 'оценки', 'оценок')}, ставит {avg:.1f}")
+
+    if reposter := journal.top_reposter(chat_id, 0):
+        lines += ["", f"🔁 Главный баянист: {reposter[0]} ×{reposter[1]}"]
+    return "\n".join(lines)
 
 
 async def edit_rich(bot: TelegramClient, msg_id, rich_html: str, markup: list | None) -> None:
@@ -441,15 +487,15 @@ class MemeRatings:
                 await self.show(token, event.query.msg_id, closed=True)
                 await event.answer("⏰ Голосование уже закрыто")
                 return
+            try:
+                voter = await event.get_sender()
+            except (RPCError, ValueError):
+                voter = None
+            name = getattr(voter, "first_name", None) or (utils.get_display_name(voter) if voter else "")
             if choice == "j":
-                pressed = self.journal.toggle_meme_joke(token, event.sender_id)
+                pressed = self.journal.toggle_meme_joke(token, event.sender_id, name)
                 toast = random.choice(JOKE_TOASTS if pressed else JOKE_UNDO_TOASTS)
             else:
-                try:
-                    voter = await event.get_sender()
-                except (RPCError, ValueError):
-                    voter = None
-                name = getattr(voter, "first_name", None) or (utils.get_display_name(voter) if voter else "")
                 score = int(choice)
                 if score > TOP_SCORE:  # a button of a card from the 1–10 days
                     score = (score + 1) // 2
@@ -463,6 +509,9 @@ class MemeRatings:
 
     def top(self, chat_id: int) -> str:
         return format_top(self.journal, chat_id, datetime.datetime.now(self.tz).timestamp(), self.joke)
+
+    def stats(self, chat_id: int) -> str:
+        return format_stats(self.journal, chat_id, self.joke)
 
     async def weekly_top(self, now: datetime.datetime | None = None) -> None:
         """On Sunday from top_hour: the week's top to every meme chat, once a
