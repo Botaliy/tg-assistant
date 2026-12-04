@@ -48,11 +48,6 @@ CREATE TABLE IF NOT EXISTS meme_votes (
     name TEXT NOT NULL DEFAULT '',
     PRIMARY KEY (token, user_id)
 );
-CREATE TABLE IF NOT EXISTS beer_losses (
-    id INTEGER PRIMARY KEY, chat_id INTEGER NOT NULL, user_id INTEGER NOT NULL,
-    name TEXT NOT NULL, ts REAL NOT NULL
-);
-CREATE INDEX IF NOT EXISTS beer_losses_chat ON beer_losses (chat_id);
 """
 
 # $ per 1M tokens: input, output. Cache reads cost a tenth of input (Opus 5.5:
@@ -411,25 +406,6 @@ class Journal:
         ).fetchall()
 
     # Tokens and money.
-
-    # Beer roulette: who lost (and so buys) in which chat.
-
-    def add_beer_loss(self, chat_id: int, user_id: int, name: str, ts: float | None = None) -> None:
-        self.db.execute(
-            "INSERT INTO beer_losses (chat_id, user_id, name, ts) VALUES (?, ?, ?, ?)",
-            (chat_id, user_id, name, time.time() if ts is None else ts),
-        )
-
-    def beer_tally(self, chat_id: int, limit: int | None = 10) -> list[tuple[str, int]]:
-        """(name, losses), most first; the name is the latest one a player had."""
-        rows = self.db.execute(
-            "SELECT (SELECT name FROM beer_losses l2 WHERE l2.chat_id = l.chat_id AND l2.user_id = l.user_id"
-            " ORDER BY ts DESC, id DESC LIMIT 1), COUNT(*) AS n"
-            " FROM beer_losses l WHERE chat_id = ? GROUP BY user_id ORDER BY n DESC, MAX(ts) DESC"
-            + (" LIMIT ?" if limit is not None else ""),
-            (chat_id, limit) if limit is not None else (chat_id,),
-        ).fetchall()
-        return [(name, n) for name, n in rows]
 
     def add_usage(
         self, model: str, kind: str, usage: Usage, cost: float, chat_id: int | None = None,

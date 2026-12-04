@@ -12,10 +12,10 @@ from telethon.errors import RPCError
 
 from bot import commands, monitor, panel
 from bot import memes as memes_module
+from bot.beer import BeerRoulette
 from bot.commands import Answer, error
 from bot.config import Settings, get_settings
 from bot.journal import Journal, format_usage
-from bot.beer import BeerRoulette
 from bot.memes import MemeRatings
 from bot.rules import Cooldown
 from bot.store import Store
@@ -258,7 +258,7 @@ def setup_userbot(
         if memes is not None and memes.is_own(event):
             return  # a meme rating or the top, not me writing
         if beer is not None and beer.is_own(event):
-            return  # a beer roulette card or its tally
+            return  # the beer roulette's GIF
         # A forwarded message is someone else's text, even if it starts with a dot.
         cmd = None if event.fwd_from else commands.parse(event.raw_text)
         if cmd is None:
@@ -411,9 +411,8 @@ async def run() -> None:
         settings.meme_top_hour, ZoneInfo(settings.timezone), settings.meme_rich,
     )
     memes.setup_bot(bot, me.id)
-    beer = BeerRoulette(client, store, journal, bot_me.username, notify)
-    beer.setup_bot(bot, me.id)
-    if (store.memes or store.beer) and not bot_me.bot_inline_placeholder:
+    beer = BeerRoulette(client, store)
+    if store.memes and not bot_me.bot_inline_placeholder:
         await notify(memes_module.NO_INLINE)
     setup_userbot(
         client, assistant, store, Cooldown(settings.reply_cooldown_seconds), notify, bot_me.id, ai, insults,

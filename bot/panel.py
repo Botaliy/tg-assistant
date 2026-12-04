@@ -51,8 +51,7 @@ def menu_buttons(webapp_url: str = ""):
 
 
 BACK = [Button.inline("⬅️ Меню", b"menu")]
-# Anyone's clicks, handled in bot.memes and bot.beer: their DATA.
-SHARED_BUTTONS = (b"mr:", b"br:")
+MEME_BUTTONS = b"mr:"  # bot.memes.DATA
 CANCEL = [Button.inline("✖️ Отмена", b"menu")]
 
 
@@ -257,8 +256,8 @@ def setup(bot: TelegramClient, assistant, store: Store, owner_id: int, webapp_ur
     @bot.on(events.CallbackQuery())
     async def on_button(event) -> None:
         nonlocal wizard
-        if event.data.startswith(SHARED_BUTTONS):
-            return  # meme ratings and beer roulette: anyone's clicks
+        if event.data.startswith(MEME_BUTTONS):
+            return  # meme ratings: anyone's clicks, handled in bot.memes
         if event.sender_id != owner_id:
             await event.answer("Это не твой пульт", alert=True)
             return
@@ -358,7 +357,7 @@ def setup(bot: TelegramClient, assistant, store: Store, owner_id: int, webapp_ur
             chat_id = int(chat)
             label = labels.get(chat_id) or await assistant.label_for(chat_id)
             store.set_beer(chat_id, mode == "on", label)
-            await event.answer("Пивная рулетка включена: пишите «пивная рулетка»" if mode == "on" else "Пивная рулетка выключена")
+            await event.answer("Пивная рулетка включена: пишите там «пивная рулетка»" if mode == "on" else "Пивная рулетка выключена")
             await edit(event, person_screen(store, chat_id, label, assistant.deepseek_available))
         elif name == "aimode":
             chat, _, mode = arg.partition(":")

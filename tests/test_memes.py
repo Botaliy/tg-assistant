@@ -117,7 +117,7 @@ class Click:
         self.query = SimpleNamespace(msg_id=types.InputBotInlineMessageID(dc_id=2, id=sender_id, access_hash=3))
         self.toast = None
 
-    async def answer(self, text=None, alert=False):
+    async def answer(self, text=None):
         self.toast = text
 
     async def get_sender(self):
