@@ -104,6 +104,24 @@ def test_without_a_gif_the_verdict_is_text(tmp_path, monkeypatch):
         assert client.texts[0][0] == CHAT and client.texts[0][1] in CAPTIONS[NO]
 
 
+def test_gifs_dont_repeat_in_a_chat(tmp_path, monkeypatch):
+    rig(monkeypatch, YES)
+    roulette, client = make(tmp_path, gifs=3)
+    for msg_id in range(3):
+        send(roulette, "пивная рулетка", msg_id=msg_id)
+    assert sorted(f[1].id for f in client.files) == [0, 1, 2]
+    # Every query brings only seen ones: tries a few, then sends a seen one anyway.
+    queries = len(client.queries)
+    send(roulette, "пивная рулетка", msg_id=9)
+    assert len(client.queries) - queries == beer_module.QUERY_TRIES
+    assert client.files[-1][1].id in (0, 1, 2)
+
+
+def test_queries_are_plenty():
+    assert len(QUERIES[YES]) >= 15 and len(QUERIES[NO]) >= 15
+    assert len(set(QUERIES[YES])) == len(QUERIES[YES]) and len(set(QUERIES[NO])) == len(QUERIES[NO])
+
+
 def test_the_coin_is_fair_enough():
     outcomes = [beer_module.throw() for _ in range(2000)]
     assert 800 < outcomes.count(YES) < 1200 and 800 < outcomes.count(NO) < 1200
