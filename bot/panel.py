@@ -123,9 +123,9 @@ def person_screen(store: Store, chat_id: int, label: str, deepseek_available: bo
         Button.inline("🗳 Не оценивать мемы", f"memes:{chat_id}:off".encode()) if chat_id in store.memes
         else Button.inline("🗳 Оценивать мемы", f"memes:{chat_id}:on".encode())
     )
-    beer = (
-        Button.inline("🍺 Выключить рулетку", f"beer:{chat_id}:off".encode()) if chat_id in store.beer
-        else Button.inline("🍺 Пивная рулетка", f"beer:{chat_id}:on".encode())
+    coin = (
+        Button.inline("🪙 Выключить монетку", f"coin:{chat_id}:off".encode()) if chat_id in store.coin
+        else Button.inline("🪙 Монетка", f"coin:{chat_id}:on".encode())
     )
     on_deepseek = store.chat_models.get(chat_id) == DEEPSEEK
     rules = [r for r in store.rules if r.chat_id == chat_id]
@@ -155,7 +155,7 @@ def person_screen(store: Store, chat_id: int, label: str, deepseek_available: bo
         [Button.inline("💬 Автоответ ему", f"act:reply:{chat_id}".encode()),
          Button.inline("🚫 Фильтр слов", f"act:filter:{chat_id}".encode())],
         [insults, memes],
-        [beer],
+        [coin],
         [ai, Button.inline("✍️ Ответить ИИ", f"ans:{chat_id}".encode())],
         [Button.inline("📝 Черновик ИИ", f"draftnow:{chat_id}".encode()),
          Button.inline("♻️ Сбросить лимит ИИ", f"reset:{chat_id}".encode())],
@@ -352,12 +352,12 @@ def setup(bot: TelegramClient, assistant, store: Store, owner_id: int, webapp_ur
             store.set_memes(chat_id, mode == "on", label)
             await event.answer("Под мемами будут кнопки 1–5" if mode == "on" else "Больше не оцениваем мемы")
             await edit(event, person_screen(store, chat_id, label, assistant.deepseek_available))
-        elif name == "beer":
+        elif name == "coin":
             chat, _, mode = arg.partition(":")
             chat_id = int(chat)
             label = labels.get(chat_id) or await assistant.label_for(chat_id)
-            store.set_beer(chat_id, mode == "on", label)
-            await event.answer("Пивная рулетка включена: пишите там «пивная рулетка»" if mode == "on" else "Пивная рулетка выключена")
+            store.set_coin(chat_id, mode == "on", label)
+            await event.answer("Монетка включена: пишите там «монетка, вопрос?»" if mode == "on" else "Монетка выключена")
             await edit(event, person_screen(store, chat_id, label, assistant.deepseek_available))
         elif name == "aimode":
             chat, _, mode = arg.partition(":")

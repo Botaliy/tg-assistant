@@ -18,7 +18,7 @@ from bot.rules import DELETE, REPLY
 from bot.store import DEEPSEEK, Store
 
 PREFIX = "."
-NAMES = {"help", "del", "mute", "unmute", "reply", "filter", "rules", "unrule", "ai", "noai", "persona", "ans", "reset", "model", "usage", "draft", "sum", "backup", "memes", "top", "stats", "joke", "beer"}
+NAMES = {"help", "del", "mute", "unmute", "reply", "filter", "rules", "unrule", "ai", "noai", "persona", "ans", "reset", "model", "usage", "draft", "sum", "backup", "memes", "top", "stats", "joke", "coin", "beer"}
 NO_AI = "ИИ выключен: впиши ANTHROPIC_API_KEY в .env на сервере и перезапусти бота"
 NO_DEEPSEEK = "DeepSeek не настроен: впиши DEEPSEEK_API_KEY в .env на сервере и перезапусти бота"
 # What ".model" understands; None is Claude.
@@ -58,7 +58,7 @@ HELP = """Всё есть на кнопках в /menu. Перешли сюда 
 .memes @чат / .memes @чат off — кнопки «Оцени мем 1–5» под каждым мемом там / перестать
 .top @чат — лучшие мемы и авторы там за неделю
 .joke текст — новый текст шуточной кнопки под мемами (без текста — показать, «-» — убрать кнопку)
-.beer @чат / .beer @чат off — пивная рулетка «пить или не пить» там / выключить
+.coin @чат / .coin @чат off — монетка там: «монетка, ехать ли на работу?» → да/нет гифкой (.beer — то же)
 .stats @чат — статистика мемов там за всё время: топ, кто жал шуточную кнопку, авторы, оценщики
 .backup — прислать сюда копию правил и базы
 Вместо @user можно +телефон из контактов или #id из .rules.
@@ -71,7 +71,7 @@ HELP = """Всё есть на кнопках в /menu. Перешли сюда 
 .ai draft — ИИ в этом чате только присылает черновики в пульт
 .filter ai / .filter ai off — Claude удаляет оскорбления в этом чате / перестать
 .memes / .memes off — кнопки «Оцени мем 1–5» под каждым мемом в этом чате / перестать
-.beer / .beer off — пивная рулетка «пить или не пить» в этом чате (там пишут «пивная рулетка») / выключить
+.coin / .coin off — монетка в этом чате: «монетка, вопрос?» или «пивная рулетка» → да/нет гифкой
 .top — лучшие мемы и авторы недели, прямо в этот чат
 .stats — статистика мемов этого чата за всё время, прямо в этот чат
 .sum [N] — выжимка последних N сообщений чата в пульт (без N — непрочитанного)
@@ -248,19 +248,19 @@ def execute(store: Store, cmd: Command, chat_id: int | None, label: str = "") ->
             return Answer(f"Оцениваем мемы {scope}" if changed else f"Мемы {scope} уже оцениваются")
         return Answer(f"Больше не оцениваем мемы {scope}" if changed else f"Мемы {scope} и не оценивались")
 
-    if cmd.name == "beer":
+    if cmd.name in ("coin", "beer"):
         if chat_id is None:
-            return error("В каком чате? Формат: .beer @чат")
+            return error(f"В каком чате? Формат: .{cmd.name} @чат")
         if cmd.arg.lower() not in ("", "on", "off"):
-            return error("Формат: .beer или .beer off")
+            return error(f"Формат: .{cmd.name} или .{cmd.name} off")
         on = cmd.arg.lower() != "off"
-        changed = store.set_beer(chat_id, on, label)
+        changed = store.set_coin(chat_id, on, label)
         if on:
             return Answer(
-                f"🍺 Пивная рулетка {scope} включена: пишите «пивная рулетка»" if changed
-                else f"Пивная рулетка {scope} уже включена"
+                f"🪙 Монетка {scope} включена: пишите «монетка, вопрос?» или «пивная рулетка»" if changed
+                else f"Монетка {scope} уже включена"
             )
-        return Answer(f"Пивная рулетка {scope} выключена" if changed else f"Пивная рулетка {scope} и не была включена")
+        return Answer(f"Монетка {scope} выключена" if changed else f"Монетка {scope} и не была включена")
 
     if cmd.name == "filter":
         keywords = split_keywords(cmd.arg)
@@ -317,12 +317,12 @@ def format_rules(store: Store, chat_id: int | None) -> str:
     ]
     if memes:
         lines.append("Оцениваем мемы: " + ", ".join(memes))
-    beer = [
-        f"{label} #{c}".strip() for c, label in sorted(store.beer.items())
+    coin = [
+        f"{label} #{c}".strip() for c, label in sorted(store.coin.items())
         if chat_id is None or c == chat_id
     ]
-    if beer:
-        lines.append("Пивная рулетка: " + ", ".join(beer))
+    if coin:
+        lines.append("Монетка: " + ", ".join(coin))
     ai = [
         f"{'🆕 ' if a.auto else ''}{'📝 ' if a.drafts else ''}{a.label} #{c}"
         f"{f' (⏸ ты в чате, ещё {left} мин)' if (left := a.pause_left()) else ''}".strip()

@@ -7,6 +7,7 @@ to be lost on a restart. Calls are synchronous: each is a tiny local query.
 """
 
 import datetime
+import json
 import sqlite3
 import time
 from dataclasses import dataclass
@@ -43,6 +44,11 @@ CREATE TABLE IF NOT EXISTS memes (
     inline_id BLOB, closed INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS memes_chat_ts ON memes (chat_id, ts);
+CREATE TABLE IF NOT EXISTS coin (
+    day TEXT NOT NULL, chat_id INTEGER NOT NULL, question TEXT NOT NULL,
+    outcome TEXT NOT NULL, caption TEXT NOT NULL, queries TEXT NOT NULL,
+    PRIMARY KEY (day, chat_id, question)
+);
 CREATE TABLE IF NOT EXISTS meme_votes (
     token INTEGER NOT NULL, user_id INTEGER NOT NULL, score INTEGER, joke INTEGER NOT NULL DEFAULT 0,
     name TEXT NOT NULL DEFAULT '',
@@ -406,6 +412,23 @@ class Journal:
         ).fetchall()
 
     # Tokens and money.
+
+    # The coin: one answer a day to a question in a chat.
+
+    def get_coin(self, day: str, chat_id: int, question: str) -> tuple[str, str, list[str]] | None:
+        row = self.db.execute(
+            "SELECT outcome, caption, queries FROM coin WHERE day = ? AND chat_id = ? AND question = ?",
+            (day, chat_id, question),
+        ).fetchone()
+        return (row[0], row[1], json.loads(row[2])) if row else None
+
+    def save_coin(self, day: str, chat_id: int, question: str, outcome: str, caption: str, queries: list[str]) -> None:
+        self.db.execute(
+            "INSERT OR REPLACE INTO coin (day, chat_id, question, outcome, caption, queries) VALUES (?, ?, ?, ?, ?, ?)",
+            (day, chat_id, question, outcome, caption, json.dumps(queries, ensure_ascii=False)),
+        )
+        # Yesterday's answers are of no use any more.
+        self.db.execute("DELETE FROM coin WHERE day < ?", (day,))
 
     def add_usage(
         self, model: str, kind: str, usage: Usage, cost: float, chat_id: int | None = None,

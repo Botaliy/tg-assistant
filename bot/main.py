@@ -12,7 +12,7 @@ from telethon.errors import RPCError
 
 from bot import commands, monitor, panel
 from bot import memes as memes_module
-from bot.beer import BeerRoulette
+from bot.coin import Coin
 from bot.commands import Answer, error
 from bot.config import Settings, get_settings
 from bot.journal import Journal, format_usage
@@ -247,7 +247,7 @@ def setup_userbot(
     client: TelegramClient, assistant: Assistant, store: Store,
     cooldown: Cooldown, notify: Callable[[str], Awaitable[None]], panel_id: int,
     ai: "AiResponder | None", insults: "InsultFilter | None" = None,
-    memes: MemeRatings | None = None, beer: BeerRoulette | None = None,
+    memes: MemeRatings | None = None, coin: Coin | None = None,
 ) -> None:
     @client.on(events.NewMessage(outgoing=True))
     async def on_command(event) -> None:
@@ -257,12 +257,12 @@ def setup_userbot(
             return  # the AI's reply is never a command, whatever it says
         if memes is not None and memes.is_own(event):
             return  # a meme rating or the top, not me writing
-        if beer is not None and beer.is_own(event):
-            return  # the beer roulette's GIF
+        if coin is not None and coin.is_own(event):
+            return  # the coin's answer
         # A forwarded message is someone else's text, even if it starts with a dot.
         cmd = None if event.fwd_from else commands.parse(event.raw_text)
         if cmd is None:
-            if beer is not None and await beer.on_message(event.message):
+            if coin is not None and await coin.on_message(event.message):
                 return
             if memes is not None:
                 await memes.on_message(event.message)  # my memes get rated too
@@ -332,8 +332,8 @@ def setup_userbot(
         sender = await event.get_sender()
         if getattr(sender, "bot", False):
             return  # two auto-responders talking to each other never ends well
-        if beer is not None and await beer.on_message(event.message):
-            return  # "пивная рулетка" is for the roulette, not the AI
+        if coin is not None and await coin.on_message(event.message):
+            return  # "монетка, ...?" is for the coin, not the AI
         if memes is not None:
             await memes.on_message(event.message)
         mention_id = event.id if event.mentioned else None
@@ -381,7 +381,7 @@ async def run() -> None:
         except (RPCError, ValueError) as e:
             log.warning("Can't reach the panel: %s", e)
 
-    ai = insults = None
+    ai = insults = api = None
     if settings.anthropic_api_key:
         # Imported only when needed: the SDK adds ~35 MB to a 60 MB process.
         import anthropic
@@ -411,12 +411,14 @@ async def run() -> None:
         settings.meme_top_hour, ZoneInfo(settings.timezone), settings.meme_rich,
     )
     memes.setup_bot(bot, me.id)
-    beer = BeerRoulette(client, store)
+    coin = Coin(
+        client, store, journal, api, settings.ai_filter_model, ZoneInfo(settings.timezone),
+    )
     if store.memes and not bot_me.bot_inline_placeholder:
         await notify(memes_module.NO_INLINE)
     setup_userbot(
         client, assistant, store, Cooldown(settings.reply_cooldown_seconds), notify, bot_me.id, ai, insults,
-        memes, beer,
+        memes, coin,
     )
     assistant.ai = ai
     assistant.memes = memes
