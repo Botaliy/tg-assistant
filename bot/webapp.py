@@ -31,7 +31,7 @@ MAX_AUTH_AGE_SECONDS = 24 * 3600
 # What the page may run: the panel's commands, minus deleting messages.
 COMMANDS = {
     "ai", "noai", "model", "persona", "reply", "filter", "unrule", "mute", "unmute",
-    "reset", "ans", "draft", "sum", "backup", "memes",
+    "reset", "ans", "draft", "sum", "backup", "memes", "beer",
 }
 
 

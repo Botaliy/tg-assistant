@@ -18,7 +18,7 @@ from bot.rules import DELETE, REPLY
 from bot.store import DEEPSEEK, Store
 
 PREFIX = "."
-NAMES = {"help", "del", "mute", "unmute", "reply", "filter", "rules", "unrule", "ai", "noai", "persona", "ans", "reset", "model", "usage", "draft", "sum", "backup", "memes", "top", "stats", "joke"}
+NAMES = {"help", "del", "mute", "unmute", "reply", "filter", "rules", "unrule", "ai", "noai", "persona", "ans", "reset", "model", "usage", "draft", "sum", "backup", "memes", "top", "stats", "joke", "beer"}
 NO_AI = "ИИ выключен: впиши ANTHROPIC_API_KEY в .env на сервере и перезапусти бота"
 NO_DEEPSEEK = "DeepSeek не настроен: впиши DEEPSEEK_API_KEY в .env на сервере и перезапусти бота"
 # What ".model" understands; None is Claude.
@@ -58,6 +58,7 @@ HELP = """Всё есть на кнопках в /menu. Перешли сюда 
 .memes @чат / .memes @чат off — кнопки «Оцени мем 1–5» под каждым мемом там / перестать
 .top @чат — лучшие мемы и авторы там за неделю
 .joke текст — новый текст шуточной кнопки под мемами (без текста — показать, «-» — убрать кнопку)
+.beer @чат / .beer @чат off — пивная рулетка «орёл/решка» там / выключить
 .stats @чат — статистика мемов там за всё время: топ, кто жал шуточную кнопку, авторы, оценщики
 .backup — прислать сюда копию правил и базы
 Вместо @user можно +телефон из контактов или #id из .rules.
@@ -70,6 +71,7 @@ HELP = """Всё есть на кнопках в /menu. Перешли сюда 
 .ai draft — ИИ в этом чате только присылает черновики в пульт
 .filter ai / .filter ai off — Claude удаляет оскорбления в этом чате / перестать
 .memes / .memes off — кнопки «Оцени мем 1–5» под каждым мемом в этом чате / перестать
+.beer / .beer off — пивная рулетка в этом чате (там пишут «пивная рулетка» и «пивной счёт») / выключить
 .top — лучшие мемы и авторы недели, прямо в этот чат
 .stats — статистика мемов этого чата за всё время, прямо в этот чат
 .sum [N] — выжимка последних N сообщений чата в пульт (без N — непрочитанного)
@@ -246,6 +248,20 @@ def execute(store: Store, cmd: Command, chat_id: int | None, label: str = "") ->
             return Answer(f"Оцениваем мемы {scope}" if changed else f"Мемы {scope} уже оцениваются")
         return Answer(f"Больше не оцениваем мемы {scope}" if changed else f"Мемы {scope} и не оценивались")
 
+    if cmd.name == "beer":
+        if chat_id is None:
+            return error("В каком чате? Формат: .beer @чат")
+        if cmd.arg.lower() not in ("", "on", "off"):
+            return error("Формат: .beer или .beer off")
+        on = cmd.arg.lower() != "off"
+        changed = store.set_beer(chat_id, on, label)
+        if on:
+            return Answer(
+                f"🍺 Пивная рулетка {scope} включена: пишите «пивная рулетка»" if changed
+                else f"Пивная рулетка {scope} уже включена"
+            )
+        return Answer(f"Пивная рулетка {scope} выключена" if changed else f"Пивная рулетка {scope} и не была включена")
+
     if cmd.name == "filter":
         keywords = split_keywords(cmd.arg)
         if not keywords:
@@ -301,6 +317,12 @@ def format_rules(store: Store, chat_id: int | None) -> str:
     ]
     if memes:
         lines.append("Оцениваем мемы: " + ", ".join(memes))
+    beer = [
+        f"{label} #{c}".strip() for c, label in sorted(store.beer.items())
+        if chat_id is None or c == chat_id
+    ]
+    if beer:
+        lines.append("Пивная рулетка: " + ", ".join(beer))
     ai = [
         f"{'🆕 ' if a.auto else ''}{'📝 ' if a.drafts else ''}{a.label} #{c}"
         f"{f' (⏸ ты в чате, ещё {left} мин)' if (left := a.pause_left()) else ''}".strip()

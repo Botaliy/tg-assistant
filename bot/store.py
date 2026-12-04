@@ -44,6 +44,8 @@ class Store:
         # The joke button's text, set from the panel (".joke"): wins over
         # MEME_JOKE_BUTTON; "" = no button; None = MEME_JOKE_BUTTON decides.
         self.meme_joke: str | None = None
+        # Chats with the beer roulette on (".beer"): chat id -> label.
+        self.beer: dict[int, str] = {}
         # Whether the userbot has already pressed /start in the panel bot for me.
         self.panel_started = False
         self.ai_chats: dict[int, AiChat] = {}
@@ -65,6 +67,7 @@ class Store:
             self.insult_filter = {int(c): label for c, label in data.get("insult_filter", {}).items()}
             self.memes = {int(c): label for c, label in data.get("memes", {}).items()}
             self.meme_joke = data.get("meme_joke")
+            self.beer = {int(c): label for c, label in data.get("beer", {}).items()}
             self.panel_started = data.get("panel_started", False)
             fields = set(AiChat.__dataclass_fields__)
             self.ai_chats = {
@@ -129,6 +132,17 @@ class Store:
             self.memes[chat_id] = label
         else:
             del self.memes[chat_id]
+        self.save()
+        return True
+
+    def set_beer(self, chat_id: int, on: bool, label: str = "") -> bool:
+        """Returns False if the chat was already in that state."""
+        if (chat_id in self.beer) == on:
+            return False
+        if on:
+            self.beer[chat_id] = label
+        else:
+            del self.beer[chat_id]
         self.save()
         return True
 
@@ -229,6 +243,7 @@ class Store:
             "insult_filter": {str(c): label for c, label in sorted(self.insult_filter.items())},
             "memes": {str(c): label for c, label in sorted(self.memes.items())},
             "meme_joke": self.meme_joke,
+            "beer": {str(c): label for c, label in sorted(self.beer.items())},
             "ai_enabled": self.ai_enabled,
             "ai_chats": {str(c): asdict(a) for c, a in sorted(self.ai_chats.items())},
             "ai_blocked": sorted(self.ai_blocked),

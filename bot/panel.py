@@ -51,7 +51,8 @@ def menu_buttons(webapp_url: str = ""):
 
 
 BACK = [Button.inline("⬅️ Меню", b"menu")]
-MEME_BUTTONS = b"mr:"  # bot.memes.DATA
+# Anyone's clicks, handled in bot.memes and bot.beer: their DATA.
+SHARED_BUTTONS = (b"mr:", b"br:")
 CANCEL = [Button.inline("✖️ Отмена", b"menu")]
 
 
@@ -123,6 +124,10 @@ def person_screen(store: Store, chat_id: int, label: str, deepseek_available: bo
         Button.inline("🗳 Не оценивать мемы", f"memes:{chat_id}:off".encode()) if chat_id in store.memes
         else Button.inline("🗳 Оценивать мемы", f"memes:{chat_id}:on".encode())
     )
+    beer = (
+        Button.inline("🍺 Выключить рулетку", f"beer:{chat_id}:off".encode()) if chat_id in store.beer
+        else Button.inline("🍺 Пивная рулетка", f"beer:{chat_id}:on".encode())
+    )
     on_deepseek = store.chat_models.get(chat_id) == DEEPSEEK
     rules = [r for r in store.rules if r.chat_id == chat_id]
     ai_chat = store.ai_chats.get(chat_id)
@@ -151,6 +156,7 @@ def person_screen(store: Store, chat_id: int, label: str, deepseek_available: bo
         [Button.inline("💬 Автоответ ему", f"act:reply:{chat_id}".encode()),
          Button.inline("🚫 Фильтр слов", f"act:filter:{chat_id}".encode())],
         [insults, memes],
+        [beer],
         [ai, Button.inline("✍️ Ответить ИИ", f"ans:{chat_id}".encode())],
         [Button.inline("📝 Черновик ИИ", f"draftnow:{chat_id}".encode()),
          Button.inline("♻️ Сбросить лимит ИИ", f"reset:{chat_id}".encode())],
@@ -251,8 +257,8 @@ def setup(bot: TelegramClient, assistant, store: Store, owner_id: int, webapp_ur
     @bot.on(events.CallbackQuery())
     async def on_button(event) -> None:
         nonlocal wizard
-        if event.data.startswith(MEME_BUTTONS):
-            return  # meme ratings: anyone's clicks, handled in bot.memes
+        if event.data.startswith(SHARED_BUTTONS):
+            return  # meme ratings and beer roulette: anyone's clicks
         if event.sender_id != owner_id:
             await event.answer("Это не твой пульт", alert=True)
             return
@@ -346,6 +352,13 @@ def setup(bot: TelegramClient, assistant, store: Store, owner_id: int, webapp_ur
             label = labels.get(chat_id) or await assistant.label_for(chat_id)
             store.set_memes(chat_id, mode == "on", label)
             await event.answer("Под мемами будут кнопки 1–5" if mode == "on" else "Больше не оцениваем мемы")
+            await edit(event, person_screen(store, chat_id, label, assistant.deepseek_available))
+        elif name == "beer":
+            chat, _, mode = arg.partition(":")
+            chat_id = int(chat)
+            label = labels.get(chat_id) or await assistant.label_for(chat_id)
+            store.set_beer(chat_id, mode == "on", label)
+            await event.answer("Пивная рулетка включена: пишите «пивная рулетка»" if mode == "on" else "Пивная рулетка выключена")
             await edit(event, person_screen(store, chat_id, label, assistant.deepseek_available))
         elif name == "aimode":
             chat, _, mode = arg.partition(":")

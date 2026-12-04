@@ -46,6 +46,7 @@ from telethon import Button, TelegramClient, events, functions, types, utils
 from telethon.errors import MessageNotModifiedError, RPCError
 from telethon.extensions import BinaryReader
 
+from bot.beer import QUERY as BEER_QUERY
 from bot.journal import Journal
 from bot.store import Store
 
@@ -510,6 +511,8 @@ class MemeRatings:
         @bot.on(events.InlineQuery())
         async def on_inline(event) -> None:
             text = event.text or ""
+            if text.startswith(BEER_QUERY):
+                return  # a beer roulette card: bot.beer answers it
             plain = text.endswith(PLAIN)
             token = text[len(QUERY):len(text) - len(PLAIN) if plain else None]
             # Anyone can type @bot in any chat: only my userbot's rating requests get an answer.
