@@ -1,6 +1,8 @@
 """The panel bot: menus and buttons for managing the userbot.
 
-Only the account the userbot is logged into may use it. Besides buttons it
+Only the account the userbot is logged into may use it. The one thing it
+does for anyone: "/start fund_<chat>" (the link under "золотой фонд" in a
+chat) answers with a button opening the golden quotes (bot.webapp). Besides buttons it
 understands the same text commands (".mute @vasya"), and a forwarded message
 brings up actions for its author.
 
@@ -11,6 +13,7 @@ AI drafts come here with buttons: send, another version, edit, drop. Drafts
 themselves are kept in the journal, so their buttons work after a restart.
 """
 
+import re
 from dataclasses import dataclass, field
 
 from telethon import Button, TelegramClient, events, types, utils
@@ -48,6 +51,27 @@ def menu_buttons(webapp_url: str = ""):
         [Button.inline("📰 Непрочитанное", b"unread"), Button.inline("💰 Расходы", b"usage")],
         [Button.inline("❓ Справка", b"help")],
     ]
+
+
+FUND_START = re.compile(r"^/start\s+fund(?:_(m?)(\d+))?$")
+
+
+def fund_payload(chat_id: int) -> str:
+    """The /start parameter for a chat's fund: Telegram allows no minus there."""
+    return f"fund_{'m' if chat_id < 0 else ''}{abs(chat_id)}"
+
+
+def fund_chat(text: str) -> int | None:
+    """The chat of "/start fund_<chat>": 0 for "/start fund", None if it isn't that."""
+    m = FUND_START.match(text.strip())
+    if m is None:
+        return None
+    return (-1 if m.group(1) else 1) * int(m.group(2)) if m.group(2) else 0
+
+
+def fund_button(webapp_url: str, chat_id: int) -> list:
+    url = webapp_url.rstrip("/") + "/fund" + (f"?chat={chat_id}" if chat_id else "")
+    return [[types.KeyboardInlineButton("🏆 Открыть фонд", types.InlineButtonTypeWebView(url))]]
 
 
 BACK = [Button.inline("⬅️ Меню", b"menu")]
@@ -423,6 +447,13 @@ def setup(bot: TelegramClient, assistant, store: Store, owner_id: int, webapp_ur
     @bot.on(events.NewMessage(incoming=True))
     async def on_message(event) -> None:
         nonlocal wizard
+        fund = fund_chat(event.message.raw_text or "")
+        if fund is not None and webapp_url:
+            await event.reply(
+                "🏆 Золотой фонд: все цитаты чата, поиск и главные острословы",
+                buttons=fund_button(webapp_url, fund),
+            )
+            return
         if event.sender_id != owner_id:
             await event.reply("Это личный бот, он слушается только хозяина.")
             return

@@ -82,8 +82,9 @@ def format_quote(quote: dict, tz: datetime.tzinfo) -> str:
     return "\n".join(lines)
 
 
-def format_fund(fund: list[dict], authors: list[tuple[str, int]]) -> str:
-    """"золотой фонд": its size, the best quotes, who has the most. HTML."""
+def format_fund(fund: list[dict], authors: list[tuple[str, int]], app_link: str = "") -> str:
+    """"золотой фонд": its size, the best quotes, who has the most, and a link
+    to the whole fund in the Mini App. HTML."""
     if not fund:
         return (
             "🏆 Золотой фонд пока пуст. Ответь на смешное сообщение «в фонд» — "
@@ -103,6 +104,8 @@ def format_fund(fund: list[dict], authors: list[tuple[str, int]]) -> str:
         lines += ["", "🎙 <b>Главные острословы</b>"]
         lines += [f"{place}. {html.escape(name)} — {count}" for place, (name, count) in enumerate(authors, 1)]
     lines += ["", "«цитата» — случайная, «цитата @ник» — его, «цитата 12» — по номеру"]
+    if app_link:
+        lines.append(f'📜 <a href="{html.escape(app_link)}">Весь фонд с поиском</a>')
     return "\n".join(lines)
 
 
@@ -126,6 +129,7 @@ class Quotes(Speaker):
         self.memes = memes
         self.tz = tz
         self._recent: dict[int, deque[int]] = {}  # chat id -> numbers shown lately
+        self.panel_bot = ""  # its username, when the Mini App is on: the fund's link goes through it
         memes.on_quote_closed = self.judge
 
     # Into the fund.
@@ -259,6 +263,13 @@ class Quotes(Speaker):
         recent.append(quote["number"])
         return quote
 
+    def app_link(self, chat_id: int) -> str:
+        """A link that opens the chat's fund in the Mini App: the panel bot's
+        /start, which answers with its button."""
+        from bot.panel import fund_payload  # the panel imports half the bot
+
+        return f"https://t.me/{self.panel_bot}?start={fund_payload(chat_id)}" if self.panel_bot else ""
+
     async def on_message(self, message) -> bool:
         """True when the message was for the golden quotes."""
         chat_id = message.chat_id
@@ -271,7 +282,8 @@ class Quotes(Speaker):
         if normalize(text) in FUND:
             fund = self.journal.gold_quotes(chat_id)
             await self.say(
-                chat_id, format_fund(fund, self.journal.quote_authors(chat_id)), reply_to=message.id, html=True,
+                chat_id, format_fund(fund, self.journal.quote_authors(chat_id), self.app_link(chat_id)),
+                reply_to=message.id, html=True,
             )
             return True
         m = SHOW.match(text)

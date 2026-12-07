@@ -247,3 +247,15 @@ def test_fun_command_and_old_settings(tmp_path):
     assert not commands.execute(store, commands.parse(".fun"), 7, "C").is_error and 7 in store.fun
     assert "Цитаты, дуэли, гороскоп: C #7" in commands.format_rules(store, 7)
     assert commands.execute(store, commands.parse(".fun"), None).is_error
+
+
+def test_the_fund_links_to_the_mini_app():
+    from bot.panel import fund_chat
+    from bot.quotes import format_fund
+
+    quote = {"number": 1, "text": "шутка", "author": "Вася", "score": None, "voters": 0}
+    text = format_fund([quote], [], "https://t.me/panel_bot?start=fund_m5595009812")
+    assert text.endswith('📜 <a href="https://t.me/panel_bot?start=fund_m5595009812">Весь фонд с поиском</a>')
+    assert "Весь фонд" not in format_fund([quote], [])
+    assert fund_chat("/start fund_m5595009812") == -5595009812 and fund_chat("/start fund") == 0
+    assert fund_chat("/start") is None

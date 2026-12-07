@@ -3,9 +3,11 @@ import hashlib
 import hmac
 import json
 import time
+from types import SimpleNamespace
 from urllib.parse import urlencode
 
 from aiohttp.test_utils import TestClient, TestServer
+from telethon import errors, types
 
 from bot.journal import Journal
 from bot.main import Assistant
@@ -97,3 +99,81 @@ def test_dropping_a_draft(tmp_path):
         assert (await response.json()) == {"text": "Этого черновика уже нет", "error": True}
 
     with_app(tmp_path, test)
+
+
+class MembersClient(FakeClient):
+    """The userbot: user 7 is in chat 5, nobody else is anywhere."""
+
+    async def get_permissions(self, chat_id, user_id):
+        if (chat_id, user_id) == (5, 7):
+            return SimpleNamespace(participant=types.ChatParticipant(7, 1, 0))
+        raise errors.UserNotParticipantError(None)
+
+
+def test_the_fund_is_for_the_chat_members(tmp_path):
+    store = Store(tmp_path / "rules.json")
+    store.set_fun(5, True, "Друзья")
+    store.set_fun(6, True, "Работа")
+    journal = Journal(tmp_path / "assistant.db")
+    journal.add_quote(1, 5, 10, 7, "Вася", "vasya", "шутка", "Петя", "вопрос", 1_700_000_000, "Петя", True)
+    journal.make_gold(1, 4.5, 3)
+    assistant = Assistant(MembersClient(), store, journal, ai_available=False)
+
+    async def go():
+        async with TestClient(TestServer(build_app(assistant, TOKEN, OWNER))) as client:
+            assert (await client.get("/api/fund")).status == 401
+            friend = auth(signed(user_id=7))
+            assert (await (await client.get("/api/fund", headers=friend)).json()) == {
+                "chats": [{"id": 5, "label": "Друзья", "count": 1}],
+            }
+            fund = await (await client.get("/api/fund/5", headers=friend)).json()
+            assert [(q["number"], q["text"], q["author"], q["score"]) for q in fund["quotes"]] == [(1, "шутка", "Вася", 4.5)]
+            assert (await client.get("/api/fund/6", headers=friend)).status == 403
+            assert (await client.get("/api/fund/-5", headers=friend)).status == 403
+            # The friend gets only the fund, not the panel; I get every fund.
+            assert (await client.get("/api/state", headers=friend)).status == 401
+            mine = await (await client.get("/api/fund", headers=auth())).json()
+            assert [c["id"] for c in mine["chats"]] == [5, 6]
+            assert (await client.get("/fund")).status == 200
+
+    asyncio.run(go())
+
+
+class FlakyClient(FakeClient):
+    """A blip first; then user 8 is unknown until the chat's members are listed."""
+
+    def __init__(self):
+        self.calls, self.listed = 0, False
+
+    async def get_permissions(self, chat_id, user_id):
+        self.calls += 1
+        if self.calls == 1:
+            raise errors.FloodWaitError(None, 5)
+        if user_id == 8 and not self.listed:
+            raise ValueError("never met")
+        return SimpleNamespace(participant=types.ChannelParticipantBanned(
+            types.PeerUser(user_id), 1, 0, types.ChatBannedRights(0, send_messages=True),
+        ))
+
+    async def get_participants(self, chat_id):
+        self.listed = True
+
+
+def test_a_blip_isnt_a_no_and_strangers_get_met(tmp_path):
+    store = Store(tmp_path / "rules.json")
+    store.set_fun(5, True, "Друзья")
+    journal = Journal(tmp_path / "assistant.db")
+    userbot = FlakyClient()
+    assistant = Assistant(userbot, store, journal, ai_available=False)
+
+    async def go():
+        async with TestClient(TestServer(build_app(assistant, TOKEN, OWNER))) as client:
+            friend = auth(signed(user_id=7))
+            assert (await (await client.get("/api/fund", headers=friend)).json()) == {"chats": []}
+            # Not cached: a read-only member gets in on the next try.
+            assert (await client.get("/api/fund/5", headers=friend)).status == 200
+            assert (await client.get("/api/fund/5", headers=auth(signed(user_id=8)))).status == 200
+            assert userbot.listed
+            assert (await client.get("/api/fund/" + "9" * 30, headers=friend)).status == 404
+
+    asyncio.run(go())

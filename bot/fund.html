@@ -1,0 +1,253 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Золотой фонд</title>
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<style>
+  :root {
+    --bg: var(--tg-theme-secondary-bg-color, #efeff4);
+    --card: var(--tg-theme-section-bg-color, var(--tg-theme-bg-color, #fff));
+    --text: var(--tg-theme-text-color, #000);
+    --hint: var(--tg-theme-hint-color, #8e8e93);
+    --accent: var(--tg-theme-button-color, #2481cc);
+    --accent-text: var(--tg-theme-button-text-color, #fff);
+    --link: var(--tg-theme-link-color, var(--accent));
+    --field: color-mix(in srgb, var(--hint) 13%, transparent);
+    --gold: #e0a100;
+    --safe-bottom: max(env(safe-area-inset-bottom), var(--tg-safe-area-inset-bottom, 0px));
+  }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body { margin: 0; background: var(--bg); color: var(--text);
+    font: 16px/1.4 -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Roboto, sans-serif; }
+  body { padding-bottom: calc(var(--safe-bottom) + 88px); }
+  button, input { font: inherit; color: inherit; }
+  button { cursor: pointer; }
+  main { max-width: 640px; margin: 0 auto; }
+
+  .head { padding: 16px 16px 4px; }
+  .head h1 { margin: 0; font-size: 28px; font-weight: 700; letter-spacing: -.02em; }
+  .head .sub { color: var(--hint); font-size: 15px; margin-top: 2px; }
+
+  .bar { position: sticky; top: 0; z-index: 2; background: var(--bg); padding: 8px 12px 6px; }
+  .search { width: 100%; border: 0; outline: 0; border-radius: 10px; padding: 9px 12px;
+    background: var(--field); font-size: 16px; }
+  .chips { display: flex; gap: 6px; overflow-x: auto; padding: 8px 0 2px; scrollbar-width: none; }
+  .chips::-webkit-scrollbar { display: none; }
+  .chip { flex: none; border: 0; border-radius: 16px; padding: 5px 12px; font-size: 14px;
+    background: var(--card); color: var(--text); white-space: nowrap; }
+  .chip.on { background: var(--accent); color: var(--accent-text); }
+  .chip .n { opacity: .6; margin-left: 4px; }
+
+  .card { margin: 10px 12px 0; padding: 14px 16px 12px; background: var(--card); border-radius: 14px;
+    transition: box-shadow .3s; }
+  .card.flash { box-shadow: 0 0 0 2px var(--gold); }
+  .num { font-size: 13px; color: var(--hint); display: flex; justify-content: space-between; gap: 8px; }
+  .num b { color: var(--gold); font-weight: 600; }
+  .ctx { margin-top: 8px; font-size: 14px; color: var(--hint); font-style: italic; white-space: pre-wrap;
+    overflow-wrap: anywhere; }
+  .quote { margin-top: 8px; padding-left: 10px; border-left: 3px solid var(--gold); font-size: 17px;
+    white-space: pre-wrap; overflow-wrap: anywhere; }
+  .sign { margin-top: 10px; font-size: 14px; color: var(--hint); display: flex; flex-wrap: wrap; gap: 4px 10px;
+    align-items: center; }
+  .sign .who { color: var(--text); font-weight: 600; }
+  .sign a { color: var(--link); text-decoration: none; }
+  .empty { margin: 40px 24px; text-align: center; color: var(--hint); }
+  .empty .big { font-size: 44px; margin-bottom: 8px; }
+
+  .dice { position: fixed; right: 18px; bottom: calc(var(--safe-bottom) + 18px); width: 56px; height: 56px;
+    border: 0; border-radius: 50%; background: var(--accent); color: var(--accent-text); font-size: 26px;
+    box-shadow: 0 4px 14px rgba(0, 0, 0, .2); }
+  .dice:active { transform: scale(.94); }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<main>
+  <div class="head">
+    <h1>🏆 Золотой фонд</h1>
+    <div class="sub" id="sub"></div>
+  </div>
+  <div class="bar" id="bar" hidden>
+    <div class="chips" id="chats" hidden></div>
+    <input class="search" id="search" type="search" placeholder="Поиск по цитатам" autocomplete="off">
+    <div class="chips" id="sorts"></div>
+    <div class="chips" id="authors"></div>
+  </div>
+  <div id="list"></div>
+  <div class="empty" id="empty" hidden></div>
+</main>
+<button class="dice" id="dice" title="Случайная" hidden>🎲</button>
+<script>
+const tg = window.Telegram && window.Telegram.WebApp;
+const $ = (id) => document.getElementById(id);
+const MONTHS = ["января", "февраля", "марта", "апреля", "мая", "июня", "июля", "августа", "сентября",
+  "октября", "ноября", "декабря"];
+const SORTS = [["best", "⭐ Лучшие"], ["new", "🆕 Новые"], ["old", "📜 По порядку"]];
+const state = {chats: [], chat: null, quotes: [], sort: "best", author: null, query: ""};
+
+function el(tag, cls, text) {
+  const node = document.createElement(tag);
+  if (cls) node.className = cls;
+  if (text !== undefined) node.textContent = text;
+  return node;
+}
+
+function plural(n, one, few, many) {
+  const d = n % 10, dd = n % 100;
+  if (d === 1 && dd !== 11) return one;
+  if (d >= 2 && d <= 4 && (dd < 12 || dd > 14)) return few;
+  return many;
+}
+
+function dateOf(ts) {
+  const d = new Date(ts * 1000);
+  return `${d.getDate()} ${MONTHS[d.getMonth()]} ${d.getFullYear()}`;
+}
+
+async function api(path) {
+  const response = await fetch(path, {headers: {"Authorization": "tma " + tg.initData}});
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error(data.error || `Ошибка ${response.status}`);
+  return data;
+}
+
+function showEmpty(icon, text) {
+  $("list").replaceChildren();
+  const box = $("empty");
+  box.replaceChildren(el("div", "big", icon), el("div", "", text));
+  box.hidden = false;
+}
+
+function chipRow(container, items, active, onPick) {
+  container.replaceChildren(...items.map(([key, label, count]) => {
+    const chip = el("button", "chip" + (key === active ? " on" : ""), label);
+    if (count !== undefined) chip.append(el("span", "n", String(count)));
+    chip.onclick = () => { onPick(key); tg.HapticFeedback && tg.HapticFeedback.selectionChanged(); };
+    return chip;
+  }));
+}
+
+function authorKey(q) {
+  return q.author_id ? "id" + q.author_id : "name" + q.author;
+}
+
+function visible() {
+  const query = state.query.trim().toLowerCase();
+  let quotes = state.quotes.filter((q) =>
+    (!state.author || authorKey(q) === state.author) &&
+    (!query || [q.text, q.context, q.author, q.context_author].some((s) => (s || "").toLowerCase().includes(query))));
+  if (state.sort === "best") {
+    quotes = quotes.slice().sort((a, b) => (b.score ?? -1) - (a.score ?? -1) || b.voters - a.voters || a.number - b.number);
+  } else if (state.sort === "new") {
+    quotes = quotes.slice().reverse();
+  }
+  return quotes;
+}
+
+function card(q) {
+  const box = el("div", "card");
+  box.id = "q" + q.number;
+  const head = el("div", "num");
+  head.append(el("b", "", "№" + q.number));
+  if (q.score !== null && q.voters) head.append(el("span", "", `⭐ ${q.score.toFixed(1)} · 👥 ${q.voters}`));
+  box.append(head);
+  if (q.context) box.append(el("div", "ctx", (q.context_author ? q.context_author + ": " : "") + q.context));
+  box.append(el("div", "quote", q.text));
+  const sign = el("div", "sign");
+  sign.append(el("span", "who", "— " + q.author), el("span", "", dateOf(q.said_at)));
+  if (q.nominator) sign.append(el("span", "", "в фонд: " + q.nominator));
+  if (q.url) {
+    const a = el("a", "", "в чате ↗");
+    a.href = q.url;
+    a.onclick = (e) => { e.preventDefault(); tg.openTelegramLink(q.url); };
+    sign.append(a);
+  }
+  box.append(sign);
+  return box;
+}
+
+function render() {
+  const quotes = visible();
+  chipRow($("sorts"), SORTS, state.sort, (key) => { state.sort = key; render(); });
+  const counts = new Map();
+  for (const q of state.quotes) {
+    const key = authorKey(q);
+    const seen = counts.get(key) || {name: q.author, count: 0};
+    seen.name = q.author;  // the latest name
+    seen.count += 1;
+    counts.set(key, seen);
+  }
+  const authors = [...counts].sort((a, b) => b[1].count - a[1].count || a[1].name.localeCompare(b[1].name));
+  $("authors").hidden = authors.length < 2;
+  chipRow($("authors"), [[null, "Все", state.quotes.length], ...authors.map(([k, v]) => [k, v.name, v.count])],
+    state.author, (key) => { state.author = key; render(); });
+  $("dice").hidden = quotes.length < 2;
+  if (!state.quotes.length) {
+    showEmpty("🏆", "Фонд пока пуст. Ответь в чате на смешное сообщение «в фонд» — чат проголосует, и лучшие шутки останутся тут навсегда");
+    return;
+  }
+  if (!quotes.length) {
+    showEmpty("🔍", "Ничего не нашлось");
+    return;
+  }
+  $("empty").hidden = true;
+  $("list").replaceChildren(...quotes.map(card));
+}
+
+async function openChat(chat) {
+  state.chat = chat;
+  state.author = null;
+  chipRow($("chats"), state.chats.map((c) => [c.id, c.label, c.count]), chat.id, (id) => {
+    openChat(state.chats.find((c) => c.id === id));
+  });
+  $("sub").textContent = `${chat.label} · ${chat.count} ${plural(chat.count, "цитата", "цитаты", "цитат")}`;
+  try {
+    const data = await api("api/fund/" + chat.id);
+    state.quotes = data.quotes;
+    $("sub").textContent = `${data.label} · ${data.quotes.length} ${plural(data.quotes.length, "цитата", "цитаты", "цитат")}`;
+    $("bar").hidden = !data.quotes.length;
+    render();
+  } catch (e) {
+    showEmpty("🚫", e.message);
+  }
+}
+
+$("search").oninput = (e) => { state.query = e.target.value; render(); };
+$("dice").onclick = () => {
+  const quotes = visible();
+  const q = quotes[Math.floor(Math.random() * quotes.length)];
+  const node = $("q" + q.number);
+  node.scrollIntoView({behavior: "smooth", block: "center"});
+  node.classList.add("flash");
+  setTimeout(() => node.classList.remove("flash"), 1600);
+  tg.HapticFeedback && tg.HapticFeedback.impactOccurred("light");
+};
+
+async function start() {
+  if (!tg || !tg.initData) {
+    showEmpty("📱", "Фонд открывается из Telegram: напиши в чате «золотой фонд» и нажми ссылку");
+    return;
+  }
+  tg.ready();
+  tg.expand();
+  try {
+    state.chats = (await api("api/fund")).chats;
+  } catch (e) {
+    showEmpty("🚫", e.message);
+    return;
+  }
+  if (!state.chats.length) {
+    showEmpty("🤷", "Ты не состоишь ни в одном чате с золотым фондом");
+    return;
+  }
+  $("chats").hidden = state.chats.length < 2;
+  const wanted = Number(new URLSearchParams(location.search).get("chat"));
+  openChat(state.chats.find((c) => c.id === wanted) || state.chats[0]);
+}
+
+start();
+</script>
+</body>
+</html>

@@ -9,8 +9,15 @@ Every API request carries Telegram's initData, signed with the bot token:
 only my account gets in, and only with initData under a day old. The API can
 do what the panel can (it runs the same commands) — no "send anything" or
 "read any chat".
+
+One page is for the friends too: the golden quotes ("/fund", bot.quotes).
+"золотой фонд" in a chat links to the panel bot's /start fund_<chat>, the
+bot answers with a button that opens it. Its API lets anyone with Telegram's
+initData in, but shows a chat's fund only to that chat's members (the
+userbot checks), and only reads.
 """
 
+import asyncio
 import datetime
 import hashlib
 import hmac
@@ -21,12 +28,17 @@ from pathlib import Path
 from urllib.parse import parse_qsl
 
 from aiohttp import web
+from telethon import types
+from telethon.errors import RPCError, UserNotParticipantError
 
 from bot.commands import Command
+from bot.memes import link
 
 log = logging.getLogger("tg-assistant.webapp")
 
 PAGE = Path(__file__).with_name("webapp.html")
+FUND_PAGE = Path(__file__).with_name("fund.html")
+MEMBER_CACHE_SECONDS = 600
 MAX_AUTH_AGE_SECONDS = 24 * 3600
 # What the page may run: the panel's commands, minus deleting messages.
 COMMANDS = {
@@ -36,7 +48,12 @@ COMMANDS = {
 
 
 def check_init_data(init_data: str, bot_token: str, owner_id: int, now: float | None = None) -> bool:
-    """Whether initData is Telegram's, fresh and mine.
+    """Whether initData is Telegram's, fresh and mine."""
+    return init_data_user(init_data, bot_token, now) == owner_id
+
+
+def init_data_user(init_data: str, bot_token: str, now: float | None = None) -> int | None:
+    """Whose initData this is, if it's Telegram's and fresh; None otherwise.
 
     https://core.telegram.org/bots/webapps#validating-data-received-via-the-mini-app
     """
@@ -46,29 +63,116 @@ def check_init_data(init_data: str, bot_token: str, owner_id: int, now: float | 
     secret = hmac.new(b"WebAppData", bot_token.encode(), hashlib.sha256).digest()
     expected = hmac.new(secret, check_string.encode(), hashlib.sha256).hexdigest()
     if not received or not hmac.compare_digest(received, expected):
-        return False
+        return None
     try:
         age = (now or time.time()) - int(fields.get("auth_date", "0"))
         user_id = json.loads(fields.get("user", "{}")).get("id")
-    except ValueError:
-        return False
-    return 0 <= age <= MAX_AUTH_AGE_SECONDS and user_id == owner_id
+    except (ValueError, AttributeError):
+        return None
+    if not 0 <= age <= MAX_AUTH_AGE_SECONDS or not isinstance(user_id, int):
+        return None
+    return user_id
 
 
 def build_app(assistant, bot_token: str, owner_id: int) -> web.Application:
     # `assistant` is bot.main.Assistant (not imported: main imports this module).
     store, journal = assistant.store, assistant.journal
 
+    members: dict[tuple[int, int], tuple[bool, float]] = {}  # (chat, user) -> member?, checked at
+    checking: dict[tuple[int, int], asyncio.Future] = {}  # checks under way
+    fetched: dict[int, float] = {}  # chat -> when its members were last listed
+
     @web.middleware
     async def auth(request: web.Request, handler):
         if request.path.startswith("/api/"):
             scheme, _, init_data = request.headers.get("Authorization", "").partition(" ")
-            if scheme != "tma" or not check_init_data(init_data, bot_token, owner_id):
+            user_id = init_data_user(init_data, bot_token) if scheme == "tma" else None
+            if request.path.startswith("/api/fund"):
+                if user_id is None:
+                    return web.json_response({"error": "Открой фонд из Telegram"}, status=401)
+            elif user_id != owner_id:
                 return web.json_response({"error": "Это не твой пульт"}, status=401)
+            request["user_id"] = user_id
         return await handler(request)
 
     async def page(request: web.Request) -> web.Response:
         return web.FileResponse(PAGE, headers={"Cache-Control": "no-cache"})
+
+    async def fund_page(request: web.Request) -> web.Response:
+        return web.FileResponse(FUND_PAGE, headers={"Cache-Control": "no-cache"})
+
+    async def check_member(chat_id: int, user_id: int) -> bool | None:
+        """Whether they're in the chat; None when Telegram didn't say (not cached)."""
+        client = assistant.client
+        for attempt in range(2):
+            try:
+                permissions = await client.get_permissions(chat_id, user_id)
+            except UserNotParticipantError:
+                return False
+            except ValueError:
+                # Someone the userbot never met: once in a while, meet the whole chat.
+                if attempt or time.time() - fetched.get(chat_id, 0) < MEMBER_CACHE_SECONDS:
+                    return False
+                fetched[chat_id] = time.time()
+                try:
+                    await client.get_participants(chat_id)
+                except (RPCError, ValueError, TypeError, AttributeError) as e:
+                    log.info("Fund: can't list %s: %s", chat_id, e)
+                    return False
+                continue
+            except (RPCError, TypeError, AttributeError) as e:
+                log.warning("Fund: can't check %s in %s: %s", user_id, chat_id, e)
+                return None
+            participant = permissions.participant
+            if isinstance(participant, types.ChannelParticipantLeft):
+                return False
+            # "Banned" is also how Telegram describes a member with restrictions.
+            return not (isinstance(participant, types.ChannelParticipantBanned) and participant.left)
+        return False
+
+    async def is_member(chat_id: int, user_id: int) -> bool:
+        if user_id == owner_id:
+            return True
+        key = (chat_id, user_id)
+        cached = members.get(key)
+        if cached is not None and time.time() - cached[1] < MEMBER_CACHE_SECONDS:
+            return cached[0]
+        future = checking.get(key)
+        if future is None:  # one check at a time for the same person and chat
+            future = checking[key] = asyncio.ensure_future(check_member(chat_id, user_id))
+            future.add_done_callback(lambda _: checking.pop(key, None))
+        member = await asyncio.shield(future)
+        if member is not None:
+            members[key] = (member, time.time())
+        return bool(member)
+
+    async def fund_chats(request: web.Request) -> web.Response:
+        """The chats with a fund this person is in."""
+        user_id = request["user_id"]
+        chats = []
+        for chat_id, chat_label in sorted(store.fun.items(), key=lambda item: item[1].lower()):
+            if await is_member(chat_id, user_id):
+                chats.append({"id": chat_id, "label": chat_label, "count": len(journal.gold_quotes(chat_id))})
+        return web.json_response({"chats": chats})
+
+    async def fund(request: web.Request) -> web.Response:
+        """One chat's fund, every quote: the page searches and sorts it."""
+        chat_id = int(request.match_info["chat_id"])
+        if chat_id not in store.fun or not await is_member(chat_id, request["user_id"]):
+            return web.json_response({"error": "Этот фонд не для тебя"}, status=403)
+        return web.json_response({
+            "id": chat_id,
+            "label": store.fun[chat_id],
+            "quotes": [
+                {
+                    "number": q["number"], "text": q["text"], "context": q["context"],
+                    "context_author": q["context_author"], "author": q["author"], "author_id": q["author_id"],
+                    "said_at": q["said_at"], "score": q["score"], "voters": q["voters"],
+                    "nominator": q["nominator"], "url": link(chat_id, q["msg_id"]),
+                }
+                for q in journal.gold_quotes(chat_id)
+            ],
+        })
 
     def label(chat_id: int) -> str:
         chat = store.ai_chats.get(chat_id)
@@ -160,6 +264,9 @@ def build_app(assistant, bot_token: str, owner_id: int) -> web.Application:
 
     app = web.Application(middlewares=[auth], client_max_size=64 * 1024)
     app.router.add_get("/", page)
+    app.router.add_get("/fund", fund_page)
+    app.router.add_get("/api/fund", fund_chats)
+    app.router.add_get(r"/api/fund/{chat_id:-?\d{1,20}}", fund)
     app.router.add_get("/api/state", state)
     app.router.add_post("/api/command", command)
     app.router.add_post(r"/api/drafts/{id:\d+}/{action:send|redo|drop}", draft_action)
