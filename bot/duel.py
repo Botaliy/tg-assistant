@@ -45,6 +45,10 @@ REFUSE_AS_REPLY = {"нет", "не", "пас", "ссу", "неа"}
 CANCEL = {"отмена", "отменяю", "передумал", "передумала"}
 TABLE = {"дуэли", "дуэльный счёт", "дуэльный счет", "счёт дуэлей", "счет дуэлей", "кладбище"}
 ANSWER_SECONDS = 600
+# A challenge whose time ran out while the bot was down gets its verdict on
+# start; one older than this is quietly forgotten instead.
+STALE_SECONDS = 3600
+RESTART_GRACE_SECONDS = 60
 COUNTDOWN_PAUSE = 1.2
 DICE_SECONDS = 4.0  # the dice's animation, before the verdict
 MAX_TIES = 3
@@ -136,6 +140,7 @@ class Duels(Speaker):
         self.fighting: set[int] = set()  # chats with a duel being fought right now
         self.reserved: set[int] = set()  # chats where a challenge is being made right now
         self.answer_seconds = ANSWER_SECONDS
+        self.restart_grace = RESTART_GRACE_SECONDS
         self.pause = COUNTDOWN_PAUSE
         self.dice_seconds = DICE_SECONDS
         self._tasks: set[asyncio.Task] = set()
@@ -200,15 +205,39 @@ class Duels(Speaker):
         if sent is None:
             return
         pending = Pending(a, b, weapon, sent.id)
+        self.journal.save_pending_duel(
+            chat_id, a.user_id, a.name, b.user_id, b.name, weapon, sent.id, pending.since,
+        )
         self.pending[chat_id] = pending
-        pending.task = self._background(self._expire(chat_id, pending))
+        pending.task = self._background(self._expire(chat_id, pending, self.answer_seconds))
         log.info("Duel in %s: %s challenges %s %s", chat_id, a.name, b.name, weapon)
 
-    async def _expire(self, chat_id: int, pending: Pending) -> None:
-        await asyncio.sleep(self.answer_seconds)
+    def restore(self) -> None:
+        """Picks up the challenges a restart interrupted: their timers go on."""
+        now = time.time()
+        for chat_id, a_id, a_name, b_id, b_name, weapon, message_id, since in self.journal.pending_duels():
+            left = since + self.answer_seconds - now
+            if left < -STALE_SECONDS or chat_id in self.pending:
+                self.journal.drop_pending_duel(chat_id)
+                continue
+            pending = Pending(Duelist(a_id, a_name), Duelist(b_id, b_name), weapon, message_id, since)
+            self.pending[chat_id] = pending
+            # Answers written while the bot was down aren't seen: a minute more for them.
+            pending.task = self._background(self._expire(chat_id, pending, max(self.restart_grace, left)))
+            log.info("Duel in %s restored: %s waits for %s, %.0f s left", chat_id, a_name, b_name, left)
+
+    def _settle(self, chat_id: int, pending: Pending) -> None:
+        """The challenge got its answer: no more waiting for it."""
+        del self.pending[chat_id]
+        self.journal.drop_pending_duel(chat_id)
+        if pending.task is not None and pending.task is not asyncio.current_task():
+            pending.task.cancel()
+
+    async def _expire(self, chat_id: int, pending: Pending, delay: float) -> None:
+        await asyncio.sleep(delay)
         if self.pending.get(chat_id) is not pending:
             return
-        del self.pending[chat_id]
+        self._settle(chat_id, pending)
         await self._chicken_out(chat_id, pending, "coward")
 
     async def _chicken_out(self, chat_id: int, pending: Pending, outcome: str) -> None:
@@ -301,22 +330,16 @@ class Duels(Speaker):
             accept = said in ACCEPT or is_dice(message) or (answers and said in ACCEPT_AS_REPLY)
             refuse = said in REFUSE or (answers and said in REFUSE_AS_REPLY)
             if message.sender_id == pending.target.user_id and accept:
-                del self.pending[chat_id]
-                if pending.task is not None:
-                    pending.task.cancel()
+                self._settle(chat_id, pending)
                 self.fighting.add(chat_id)  # now: no new challenge in between
                 self._background(self.fight(chat_id, pending))
                 return True
             if message.sender_id == pending.target.user_id and refuse:
-                del self.pending[chat_id]
-                if pending.task is not None:
-                    pending.task.cancel()
+                self._settle(chat_id, pending)
                 await self._chicken_out(chat_id, pending, "refused")
                 return True
             if message.sender_id == pending.challenger.user_id and said in CANCEL:
-                del self.pending[chat_id]
-                if pending.task is not None:
-                    pending.task.cancel()
+                self._settle(chat_id, pending)
                 await self.say(chat_id, "🕊 Вызов отозван. Секунданты разошлись по домам", reply_to=message.id)
                 return True
         if normalize(text) in TABLE:

@@ -60,6 +60,11 @@ CREATE TABLE IF NOT EXISTS duels (
     challenger_roll INTEGER, target_roll INTEGER
 );
 CREATE INDEX IF NOT EXISTS duels_chat_ts ON duels (chat_id, ts);
+CREATE TABLE IF NOT EXISTS duel_pending (
+    chat_id INTEGER PRIMARY KEY, challenger_id INTEGER NOT NULL, challenger TEXT NOT NULL,
+    target_id INTEGER NOT NULL, target TEXT NOT NULL, weapon TEXT NOT NULL,
+    message_id INTEGER NOT NULL, since REAL NOT NULL
+);
 CREATE TABLE IF NOT EXISTS meme_votes (
     token INTEGER NOT NULL, user_id INTEGER NOT NULL, score INTEGER, joke INTEGER NOT NULL DEFAULT 0,
     name TEXT NOT NULL DEFAULT '',
@@ -528,6 +533,28 @@ class Journal:
             (time.time() if ts is None else ts, chat_id, challenger_id, challenger, target_id, target,
              winner_id, outcome, weapon, challenger_roll, target_roll),
         )
+
+    def save_pending_duel(
+        self, chat_id: int, challenger_id: int, challenger: str, target_id: int, target: str,
+        weapon: str, message_id: int, since: float,
+    ) -> None:
+        """A challenge waiting for an answer, so a restart doesn't lose it."""
+        self.db.execute(
+            "INSERT OR REPLACE INTO duel_pending (chat_id, challenger_id, challenger, target_id, target, weapon, "
+            "message_id, since) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (chat_id, challenger_id, challenger, target_id, target, weapon, message_id, since),
+        )
+
+    def drop_pending_duel(self, chat_id: int) -> None:
+        self.db.execute("DELETE FROM duel_pending WHERE chat_id = ?", (chat_id,))
+
+    def pending_duels(self) -> list[tuple[int, int, str, int, str, str, int, float]]:
+        """chat id, challenger id and name, target id and name, weapon, the
+        challenge's message id, when it was made."""
+        return self.db.execute(
+            "SELECT chat_id, challenger_id, challenger, target_id, target, weapon, message_id, since "
+            "FROM duel_pending",
+        ).fetchall()
 
     def duel_table(self, chat_id: int, since: float = 0) -> list[tuple[int, str, int, int, int]]:
         """Each duelist: user id, name, wins, losses, times they chickened out;

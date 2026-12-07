@@ -1,4 +1,5 @@
 import asyncio
+import time
 import json
 from types import SimpleNamespace
 
@@ -79,7 +80,7 @@ def make(tmp_path, rolls=(), api=None, on=True):
     journal = Journal(tmp_path / "assistant.db")
     client = FakeUserbot(rolls)
     duels = Duels(client, store, journal, Writer(api, "claude-haiku-5-5", journal, "duel", 50))
-    duels.pause = duels.dice_seconds = duels.lookup_seconds = 0
+    duels.pause = duels.dice_seconds = duels.lookup_seconds = duels.restart_grace = 0
     return duels, client, journal
 
 
@@ -220,3 +221,43 @@ def test_table(tmp_path):
     assert "1. Вася — 🏆 3 · ☠️ 0" in client.sent[-1] and "2. Петя — 🏆 0 · ☠️ 3 · 🐔 1" in client.sent[-1]
     assert "🔫 Дуэлянт недели: Вася — 3 победы" in week_awards(journal, CHAT, 0)
     json.dumps(journal.duel_table(CHAT))  # plain values
+
+
+def test_a_challenge_survives_a_restart(tmp_path):
+    duels, client, journal = make(tmp_path)
+
+    async def before():
+        await duels.on_message(message(1, "дуэль @petya"))
+        for task in list(duels._tasks):
+            task.cancel()  # the bot goes down
+        await asyncio.gather(*list(duels._tasks), return_exceptions=True)
+
+    asyncio.run(before())
+    assert len(journal.pending_duels()) == 1
+
+    # Back up with the challenge's time already out: the verdict comes now.
+    duels, client, journal = make(tmp_path)
+    duels.answer_seconds = 0
+
+    async def after():
+        duels.restore()
+        await settle(duels)
+
+    asyncio.run(after())
+    assert "Петя не явился на дуэль" in client.sent[-1] and journal.pending_duels() == []
+    assert journal.duel_table(CHAT)[1][2:] == (0, 1, 1)
+
+
+def test_a_restored_challenge_can_be_accepted_and_a_stale_one_is_forgotten(tmp_path):
+    duels, client, journal = make(tmp_path, rolls=[5, 2])
+    journal.save_pending_duel(CHAT, VASYA, "Вася", PETYA, "Петя", "на воблах", 7, time.time())
+    journal.save_pending_duel(CHAT + 1, VASYA, "Вася", PETYA, "Петя", "на воблах", 8, 0)
+
+    async def scenario():
+        duels.restore()
+        assert list(duels.pending) == [CHAT]
+        assert await duels.on_message(message(9, "принимаю", sender=PETYA))
+        await settle(duels)
+
+    asyncio.run(scenario())
+    assert journal.pending_duels() == [] and client.dice == [5, 2]

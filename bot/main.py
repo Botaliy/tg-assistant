@@ -450,6 +450,7 @@ async def run() -> None:
     duels = Duels(
         client, store, journal, Writer(api, settings.ai_filter_model, journal, "duel", 50, tz=tz), tz,
     )
+    duels.restore()
     horoscope = Horoscope(
         client, store, journal,
         Writer(api, settings.horoscope_model, journal, "horoscope", settings.horoscope_daily_per_chat,
