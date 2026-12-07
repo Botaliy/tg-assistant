@@ -1,7 +1,8 @@
 """The golden quotes ("золотой фонд"): the chat's best jokes, kept for good.
 
 In the chats with ".fun" on, anyone answers a message with "в фонд" (or
-"золото", "в цитатник", 🏆) and the joke goes up for a vote: the same 1–5
+"золото", "в цитатник", 🏆; without a reply it's the message right above)
+and the joke goes up for a vote: the same 1–5
 card as a meme, "Оцени шутку: в золотой фонд?". When the rating closes an
 hour later, a joke with at least GOLD_MIN_VOTERS votes and an average of
 GOLD_MIN_SCORE or more goes into the fund. ".gold" (mine, as a reply) puts
@@ -166,12 +167,23 @@ class Quotes(Speaker):
         )
         return (target.sender_id, name_of(author)) if added else None
 
+    async def _previous(self, message):
+        """The message right above this one that's a person's, not a game's
+        answer or a rating card."""
+        async for m in self.client.iter_messages(message.chat_id, limit=5, max_id=message.id):
+            if getattr(m, "via_bot_id", None) or self.is_own(m) or getattr(m, "action", None):
+                continue
+            return m
+        return None
+
     async def nominate(self, message) -> None:
+        """As a reply: that message; otherwise the one right above."""
         chat_id = message.chat_id
         try:
-            target = await message.get_reply_message()
+            target = await (message.get_reply_message() if message.is_reply else self._previous(message))
         except (RPCError, ValueError):
             target = None
+        log.info("Nomination in %s by %s: %s", chat_id, message.sender_id, getattr(target, "id", None))
         if target is None or not (target.raw_text or "").strip():
             await self.say(chat_id, "🏆 В золотой фонд берём только текст", reply_to=message.id)
             return
@@ -253,7 +265,7 @@ class Quotes(Speaker):
         if chat_id not in self.store.fun:
             return False
         text = getattr(message, "raw_text", None) or ""
-        if message.is_reply and is_nomination(text):
+        if is_nomination(text):
             await self.nominate(message)
             return True
         if normalize(text) in FUND:

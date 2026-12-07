@@ -105,7 +105,6 @@ def test_nominating_needs_text_and_the_chat_turned_on(tmp_path):
     photo = message(2, "")
     assert run(quotes.on_message(message(3, "в фонд", reply=photo)))
     assert memes.rated == [] and "только текст" in client.sent[-1][1]
-    assert not run(quotes.on_message(message(4, "в фонд")))  # not a reply
     (tmp_path / "off").mkdir()
     off, *_ = make(tmp_path / "off", on=False)
     assert not run(off.on_message(message(3, "в фонд", reply=message(2, "шутка"))))
@@ -145,6 +144,22 @@ def test_a_vote_that_never_started_can_be_tried_again(tmp_path):
     memes.rates = True
     run(quotes.on_message(message(4, "в фонд", sender=PETYA, reply=joke)))
     assert len(memes.rated) == 2 and journal.quote_by_message(CHAT, 2) is not None
+
+
+def test_without_a_reply_it_is_the_message_above(tmp_path):
+    quotes, client, journal, memes = make(tmp_path)
+    card = message(9, "Оцени мем")
+    card.via_bot_id = 1
+    above = message(8, "шутка сверху", sender=PETYA)
+
+    async def iter_messages(chat_id, limit, max_id):
+        assert max_id == 10
+        for m in (card, above):
+            yield m
+
+    client.iter_messages = iter_messages
+    assert run(quotes.on_message(message(10, "в фонд!")))
+    assert memes.rated[0][1] == 8 and journal.quote_by_message(CHAT, 8) is not None
 
 
 def test_quotes_dont_count_as_memes(tmp_path):
