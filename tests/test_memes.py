@@ -56,7 +56,7 @@ class FakeUserbot:
 
         return [Result()]
 
-    async def send_message(self, chat_id, message="", link_preview=True):
+    async def send_message(self, chat_id, message="", link_preview=True, parse_mode=None):
         self.sent.append((chat_id, message))
         return SimpleNamespace(id=500 + len(self.sent))
 

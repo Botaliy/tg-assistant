@@ -46,6 +46,11 @@ class Store:
         self.meme_joke: str | None = None
         # Chats with the coin on (".coin" / ".beer"): chat id -> label.
         self.coin: dict[int, str] = {}
+        # Chats with the golden quotes, duels and the horoscope on (".fun"):
+        # chat id -> label.
+        self.fun: dict[int, str] = {}
+        # What I add to the horoscope's instructions (".horo style ..."): "" = none.
+        self.horo_style = ""
         # Whether the userbot has already pressed /start in the panel bot for me.
         self.panel_started = False
         self.ai_chats: dict[int, AiChat] = {}
@@ -69,6 +74,10 @@ class Store:
             self.meme_joke = data.get("meme_joke")
             # "beer": what the coin was called when it only did beer.
             self.coin = {int(c): label for c, label in data.get("coin", data.get("beer", {})).items()}
+            # Before ".fun" existed: on wherever memes or the coin were.
+            fun = data.get("fun", {**data.get("memes", {}), **data.get("coin", data.get("beer", {}))})
+            self.fun = {int(c): label for c, label in fun.items()}
+            self.horo_style = data.get("horo_style", "")
             self.panel_started = data.get("panel_started", False)
             fields = set(AiChat.__dataclass_fields__)
             self.ai_chats = {
@@ -146,6 +155,21 @@ class Store:
             del self.coin[chat_id]
         self.save()
         return True
+
+    def set_fun(self, chat_id: int, on: bool, label: str = "") -> bool:
+        """Returns False if the chat was already in that state."""
+        if (chat_id in self.fun) == on:
+            return False
+        if on:
+            self.fun[chat_id] = label
+        else:
+            del self.fun[chat_id]
+        self.save()
+        return True
+
+    def set_horo_style(self, style: str) -> None:
+        self.horo_style = style
+        self.save()
 
     def set_ai(self, chat_id: int, on: bool, label: str = "", auto: bool = False) -> bool:
         """Returns False if the chat was already in that state."""
@@ -245,6 +269,8 @@ class Store:
             "memes": {str(c): label for c, label in sorted(self.memes.items())},
             "meme_joke": self.meme_joke,
             "coin": {str(c): label for c, label in sorted(self.coin.items())},
+            "fun": {str(c): label for c, label in sorted(self.fun.items())},
+            "horo_style": self.horo_style,
             "ai_enabled": self.ai_enabled,
             "ai_chats": {str(c): asdict(a) for c, a in sorted(self.ai_chats.items())},
             "ai_blocked": sorted(self.ai_blocked),

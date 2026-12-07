@@ -6,7 +6,18 @@ from telethon import types
 
 from bot import coin as coin_module
 from bot import commands
-from bot.coin import BEER_FLAVOR, BEER_QUESTION, EDGE, NO, PLAIN, YES, Coin, normalize, parse
+from bot.coin import (
+    BEER_FLAVOR,
+    BEER_QUESTION,
+    EDGE,
+    NO,
+    PLAIN,
+    YES,
+    Coin,
+    normalize,
+    options,
+    parse,
+)
 from bot.journal import Journal
 from bot.store import Store
 
@@ -31,13 +42,13 @@ class FakeUserbot:
             + [SimpleNamespace(document=None), SimpleNamespace(document=types.WebDocumentNoProxy("u", 1, "image/gif", []))]
         )
 
-    async def send_file(self, chat_id, file, caption="", reply_to=None):
+    async def send_file(self, chat_id, file, caption="", reply_to=None, parse_mode=None):
         if self.send_file_fails:
             raise ValueError("can't send")
         self.files.append((chat_id, file, caption, reply_to))
         return SimpleNamespace(id=100 + len(self.files))
 
-    async def send_message(self, chat_id, text, reply_to=None):
+    async def send_message(self, chat_id, text, reply_to=None, parse_mode=None):
         self.texts.append((chat_id, text, reply_to))
         return SimpleNamespace(id=200 + len(self.texts))
 
@@ -114,17 +125,13 @@ def test_a_question_is_dressed_up_by_claude(tmp_path, monkeypatch):
     assert journal.spend("2000-01-01")[0][1] == 1  # one request written down
 
 
-def test_the_same_question_gets_the_same_answer_today(tmp_path, monkeypatch):
+def test_the_same_question_is_thrown_again(tmp_path, monkeypatch):
     rig(monkeypatch, YES)
     api = FakeApi()
     coin, client, _ = make(tmp_path, api=api)
     send(coin, "монетка, ехать ли на работу?")
-    rig(monkeypatch, NO)  # a new throw would say no
+    rig(monkeypatch, NO)
     send(coin, "Монетка: ехать ли на работу", msg_id=8)
-    assert client.files[-1][2] == "🪙 Монетка уже решила: Да — собирайся, работа ждёт"
-    assert client.queries[-1][1] in ("go to work", "office")
-    assert len(api.requests) == 1  # no second request to Claude
-    send(coin, "монетка, а в спортзал?", msg_id=9)  # another question: a new throw
     assert client.files[-1][2] == "🪙 Нет — работа подождёт 🛋" and len(api.requests) == 2
 
 
@@ -135,8 +142,6 @@ def test_beer_has_its_own_gifs_and_no_claude(tmp_path, monkeypatch):
     send(coin, "Пивная рулетка!")
     assert api.requests == []
     assert client.queries[0][1] in BEER_FLAVOR.queries[YES] and client.files[0][2] in BEER_FLAVOR.captions[YES]
-    send(coin, "монетка, пить ли сегодня пиво", msg_id=8)  # the same question
-    assert client.files[-1][2].startswith("🪙 Монетка уже решила:")
 
 
 def test_bare_coin_is_plain_and_throws_every_time(tmp_path, monkeypatch):
@@ -168,12 +173,58 @@ def test_claude_daily_limit(tmp_path, monkeypatch):
     assert len(api.requests) == 2 and client.files[-1][2] in PLAIN.captions[YES]
 
 
-def test_the_edge_is_not_remembered(tmp_path, monkeypatch):
+def test_the_edge(tmp_path, monkeypatch):
     rig(monkeypatch, EDGE)
-    coin, client, journal = make(tmp_path, api=FakeApi())
+    coin, client, _ = make(tmp_path, api=FakeApi())
     send(coin, "монетка, ехать ли на работу?")
     assert "на ребро" in client.files[-1][2]
-    assert journal.get_coin(coin.today(), CHAT, "ехать ли на работу") is None
+
+
+def test_options():
+    assert options("пицца, шаурма или суши?") == ["пицца", "шаурма", "суши"]
+    assert options("Пиво или вино") == ["Пиво", "вино"]
+    assert options("ехать или не ехать") == ["ехать", "не ехать"]
+    assert options("ехать ли на работу или нет?") == []  # yes or no
+    assert options("да или нет") == []
+    assert options("ехать ли на работу?") == []
+    assert options("пицца, суши") == []  # no "или": a yes/no question with a comma
+    assert options("пиво или пиво") == []
+    assert options("Пиво, «вино» или пиво?") == ["Пиво", "вино"]
+    assert options("или") == []
+    assert options("идти ли на встречу с Олей или Машей") == []  # "ли": a yes/no question
+    assert len(options(", ".join(str(i) for i in range(20)) + " или 21")) == coin_module.MAX_OPTIONS
+
+
+def choice_api():
+    return FakeApi(answer={"options": [
+        {"caption": "Пицца! Суши подождут 🍕", "gifs": ["pizza", "pizza time"]},
+        {"caption": "Суши! Палочки к бою 🍣", "gifs": ["sushi"]},
+    ]})
+
+
+def test_a_choice_picks_an_option(tmp_path, monkeypatch):
+    monkeypatch.setattr(coin_module.secrets, "randbelow", lambda n: 1 if n == 2 else 5)
+    api = choice_api()
+    coin, client, _ = make(tmp_path, api=api)
+    assert send(coin, "монетка, пицца или суши?")
+    assert "<options>\nпицца\nсуши\n</options>" in api.requests[0]["messages"][0]["content"]
+    assert client.queries[0][1] == "sushi" and client.files[0][2] == "🪙 Суши! Палочки к бою 🍣"
+
+
+def test_a_choice_without_claude_is_plain(tmp_path, monkeypatch):
+    monkeypatch.setattr(coin_module.secrets, "randbelow", lambda n: 0 if n == 3 else 5)
+    for api in (None, choice_api()):  # Claude's two options don't fit three
+        coin, client, _ = make(tmp_path, api=api)
+        send(coin, "монетка: пицца, шаурма или суши")
+        assert client.files[-1][2] == "🪙 Монетка выбрала: пицца"
+        assert client.queries[0][1] in ("пицца", *coin_module.CHOICE_QUERIES)
+
+
+def test_a_choice_can_land_on_its_edge(tmp_path, monkeypatch):
+    monkeypatch.setattr(coin_module.secrets, "randbelow", lambda n: 0)
+    coin, client, _ = make(tmp_path)
+    send(coin, "монетка, пицца или суши?")
+    assert client.files[-1][2] in coin_module.CHOICE_EDGE_CAPTIONS
 
 
 def test_without_a_gif_the_verdict_is_text(tmp_path, monkeypatch):

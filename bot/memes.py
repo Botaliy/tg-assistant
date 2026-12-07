@@ -52,6 +52,7 @@ from bot.store import Store
 log = logging.getLogger("tg-assistant.memes")
 
 QUESTION = "Оцени мем"
+QUOTE_QUESTION = "Оцени шутку: в золотой фонд?"
 NOBODY = "😶 Никто не оценил"
 # After this long the rating closes: the buttons go, the card stays.
 CLOSE_AFTER_SECONDS = 3600
@@ -107,7 +108,8 @@ class MemeView:
 
     scores: dict[int, list[str]] = field(default_factory=dict)  # score -> names, in voting order
     jokes: int = 0
-    repeat: str = ""  # the "🔁 Баян!" line, or nothing
+    repeat: str = ""  # the "🔁 Баян!" line (a quote: the golden fund's), or nothing
+    question: str = QUESTION
 
     @property
     def voters(self) -> int:
@@ -152,7 +154,7 @@ def summary(view: MemeView, closed: bool = False, with_bar: bool = True) -> str:
     """The card's one line: the verdict, the average, the bar, how many voted."""
     avg = view.average
     if avg is None:
-        return NOBODY if closed else f"{QUESTION} 👇"
+        return NOBODY if closed else f"{view.question} 👇"
     return f"{verdict(avg, view.scores)} ⭐ {avg:.1f}" + (f" {bar(avg)}" if with_bar else " ·") + f" 👥 {view.voters}"
 
 
@@ -175,7 +177,7 @@ def card(view: MemeView, closed: bool = False) -> str:
     repeat = f"<p>{view.repeat}</p>" if view.repeat else ""
     avg = view.average
     if avg is None:
-        return f"<p>{NOBODY if closed else f'<b>{QUESTION}</b> 👇'}</p>{repeat}"
+        return f"<p>{NOBODY if closed else f'<b>{view.question}</b> 👇'}</p>{repeat}"
     rows = "".join(
         f'<tr><td align="right"><b>{score}</b></td><td>{html.escape(", ".join(view.scores[score]))}</td></tr>'
         for score in sorted(view.scores, reverse=True)
@@ -215,10 +217,23 @@ def link(chat_id: int, msg_id: int) -> str:
     return f"https://t.me/c/{peer[4:]}/{msg_id}" if peer.startswith("-100") else ""
 
 
+def games_week(journal: Journal, chat_id: int, since: float) -> list[str]:
+    """The games' part of the weekly top: the quote of the week, the duelist
+    and the coward of the week."""
+    from bot.duel import week_awards  # they import this module
+    from bot.quotes import quote_of_the_week
+
+    quote = quote_of_the_week(journal, chat_id, since)
+    return ([quote] if quote else []) + week_awards(journal, chat_id, since)
+
+
 def format_top(journal: Journal, chat_id: int, now: float, joke: str = "") -> str:
     since = now - TOP_DAYS * 86400
     memes = journal.best_memes(chat_id, since)
+    games = games_week(journal, chat_id, since)
     if not memes:
+        if games:
+            return "\n".join(["🏆 Итоги недели", *games])
         return "За неделю ещё ни один мем не получил оценок"
     lines = ["🏆 Лучшие мемы недели"]
     for place, (meme_id, author, score, voters) in enumerate(memes, 1):
@@ -231,7 +246,7 @@ def format_top(journal: Journal, chat_id: int, now: float, joke: str = "") -> st
     jokes = joke_week(journal, chat_id, since, joke)
     if jokes:
         lines += ["", *jokes]
-    awards = nominations(journal, chat_id, since, joke)
+    awards = nominations(journal, chat_id, since, joke) + games
     if awards:
         lines += ["", "🎖 Номинации", *awards]
     return "\n".join(lines)
@@ -333,6 +348,10 @@ def format_stats(journal: Journal, chat_id: int, joke: str = "") -> str:
 
     if reposter := journal.top_reposter(chat_id, 0):
         lines += ["", f"🔁 Главный баянист: {reposter[0]} ×{reposter[1]}"]
+    fund = journal.gold_quotes(chat_id)
+    if fund:
+        authors = ", ".join(f"{name} ×{count}" for name, count in journal.quote_authors(chat_id, limit=3))
+        lines += ["", f"🏆 Золотой фонд: {len(fund)} {plural(len(fund), 'цитата', 'цитаты', 'цитат')} · {authors}"]
     return "\n".join(lines)
 
 
@@ -375,6 +394,9 @@ class MemeRatings:
         self._sending: set[int] = set()
         self._sent: set[tuple[int, int]] = set()
         self._bot: TelegramClient | None = None  # the panel bot, once set up
+        # Called with a quote's token when its rating closes (bot.quotes
+        # decides whether it goes to the golden fund), before the card changes.
+        self.on_quote_closed: Callable[[int], None] | None = None
 
     @property
     def joke(self) -> str:
@@ -409,12 +431,21 @@ class MemeRatings:
             self._sending.discard(chat_id)
 
     async def send(self, chat_id: int, **kwargs):
+        kwargs.setdefault("parse_mode", None)  # names and quotes are people's text, not markdown
         return await self._sending_to(chat_id, lambda: self.client.send_message(chat_id, **kwargs))
+
+    def joke_for(self, token: int) -> str:
+        """The joke button under this rating: quotes have none."""
+        return "" if self.journal.meme_kind(token) == "quote" else self.joke
 
     def view(self, token: int, now: float | None = None) -> MemeView:
         meme = self.journal.get_meme(token)
         if meme is None:
             return MemeView()
+        if self.journal.meme_kind(token) == "quote":
+            scores = {score: [name for _, name in voters] for score, voters in self.journal.meme_scores(token).items()}
+            gold = "🏆 Принято в золотой фонд!" if self.journal.is_gold(token) else ""
+            return MemeView(scores, 0, gold, QUOTE_QUESTION)
         author_id, _, repeat_of = meme
         scores = {
             score: [f"{name} 😏" if user_id == author_id else name for user_id, name in voters]
@@ -452,7 +483,12 @@ class MemeRatings:
             token, chat_id, message.id, message.sender_id, (utils.get_display_name(sender) if sender else "") or "Кто-то",
             media_id=media_id, repeat_of=self.journal.first_meme_with(chat_id, media_id) if media_id else None,
         )
-        sent = None
+        await self.rate(chat_id, message.id, token)
+
+    async def rate(self, chat_id: int, reply_to: int, token: int) -> bool:
+        """Sends the rating card for a meme (or a quote) already in the
+        journal, as a reply; False if it couldn't."""
+        sent = error = None
         for rich in ((True, False) if self.rich else (False,)):
             self.journal.set_meme_rich(token, rich)  # before a click can come
             try:
@@ -460,7 +496,7 @@ class MemeRatings:
                 results = await self.client.inline_query(self.bot_username, query, entity=chat_id)
                 if not results:
                     raise ValueError("the panel bot gave no inline result")
-                sent = await self._sending_to(chat_id, lambda: results[0].click(chat_id, reply_to=message.id))
+                sent = await self._sending_to(chat_id, lambda: results[0].click(chat_id, reply_to=reply_to))
                 break
             except (RPCError, ValueError) as e:
                 log.warning("Can't send a %s meme rating in %s: %s", "rich" if rich else "plain", chat_id, e)
@@ -469,8 +505,9 @@ class MemeRatings:
             if not self._told_no_inline:
                 self._told_no_inline = True
                 await self.notify(f"{NO_INLINE}\n({error})")
-            return
-        log.info("Meme rating %s (%s) for %s in %s", sent.id, "rich" if rich else "plain", message.id, chat_id)
+            return False
+        log.info("Rating %s (%s) for %s in %s", sent.id, "rich" if rich else "plain", reply_to, chat_id)
+        return True
 
     # The panel bot's side: the inline answer and the clicks.
 
@@ -482,7 +519,7 @@ class MemeRatings:
         """Edits the rating message into what the journal has now; a closed
         one loses its buttons."""
         view = self.view(token)
-        markup = None if closed else buttons(token, self.joke, view.jokes)
+        markup = None if closed else buttons(token, self.joke_for(token), view.jokes)
         try:
             if self.journal.meme_is_rich(token):
                 await edit_rich(self._bot, msg_id, card(view, closed), markup)
@@ -501,8 +538,13 @@ class MemeRatings:
             return
         before = (time.time() if now is None else now) - CLOSE_AFTER_SECONDS
         for token, inline_id in self.journal.memes_to_close(before):
-            self.journal.close_meme(token)  # first: a failing edit isn't retried every minute
+            self.close(token)  # first: a failing edit isn't retried every minute
             await self.show(token, BinaryReader(inline_id).tgread_object(), closed=True)
+
+    def close(self, token: int) -> None:
+        self.journal.close_meme(token)
+        if self.on_quote_closed is not None and self.journal.meme_kind(token) == "quote":
+            self.on_quote_closed(token)
 
     def setup_bot(self, bot: TelegramClient, owner_id: int) -> None:
         self._bot = bot
@@ -519,7 +561,7 @@ class MemeRatings:
             token = int(token)
             if plain:
                 await event.answer([event.builder.article(
-                    QUESTION, id=str(token), text=header(self.view(token)), buttons=buttons(token, self.joke),
+                    QUESTION, id=str(token), text=header(self.view(token)), buttons=buttons(token, self.joke_for(token)),
                 )], cache_time=0, private=True)
                 return
             # By hand: Telethon's builder has no rich messages yet.
@@ -529,7 +571,7 @@ class MemeRatings:
                     id=str(token), type="article", title=QUESTION,
                     send_message=types.InputBotInlineMessageRichMessage(
                         rich_message=types.InputRichMessageHTML(card(self.view(token))),
-                        reply_markup=bot.build_reply_markup(buttons(token, self.joke)),
+                        reply_markup=bot.build_reply_markup(buttons(token, self.joke_for(token))),
                     ),
                 )],
             ))
@@ -551,7 +593,7 @@ class MemeRatings:
                 return
             self.journal.set_meme_inline(token, bytes(event.query.msg_id))
             if self.is_closed(token):
-                self.journal.close_meme(token)
+                self.close(token)
                 await self.show(token, event.query.msg_id, closed=True)
                 await event.answer("⏰ Голосование уже закрыто")
                 return
@@ -560,6 +602,9 @@ class MemeRatings:
             except (RPCError, ValueError):
                 voter = None
             name = getattr(voter, "first_name", None) or (utils.get_display_name(voter) if voter else "")
+            if choice == "j" and self.journal.meme_kind(token) == "quote":
+                await event.answer()  # a quote has no joke button: an old keyboard
+                return
             if choice == "j":
                 pressed = self.journal.toggle_meme_joke(token, event.sender_id, name, self.joke)
                 toast = random.choice(JOKE_TOASTS if pressed else JOKE_UNDO_TOASTS)
@@ -591,8 +636,9 @@ class MemeRatings:
         if self.journal.get_meta("meme_top_sent") == week:
             return
         self.journal.set_meta("meme_top_sent", week)
-        for chat_id in list(self.store.memes):
-            if not self.journal.best_memes(chat_id, now.timestamp() - TOP_DAYS * 86400, limit=1):
+        since = now.timestamp() - TOP_DAYS * 86400
+        for chat_id in sorted(set(self.store.memes) | set(self.store.fun)):
+            if not self.journal.best_memes(chat_id, since, limit=1) and not games_week(self.journal, chat_id, since):
                 continue  # a quiet week: no "nothing to show" message
             try:
                 await self.send(

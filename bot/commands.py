@@ -18,7 +18,7 @@ from bot.rules import DELETE, REPLY
 from bot.store import DEEPSEEK, Store
 
 PREFIX = "."
-NAMES = {"help", "del", "mute", "unmute", "reply", "filter", "rules", "unrule", "ai", "noai", "persona", "ans", "reset", "model", "usage", "draft", "sum", "backup", "memes", "top", "stats", "joke", "coin", "beer"}
+NAMES = {"help", "del", "mute", "unmute", "reply", "filter", "rules", "unrule", "ai", "noai", "persona", "ans", "reset", "model", "usage", "draft", "sum", "backup", "memes", "top", "stats", "joke", "coin", "beer", "fun", "gold", "horo"}
 NO_AI = "ИИ выключен: впиши ANTHROPIC_API_KEY в .env на сервере и перезапусти бота"
 NO_DEEPSEEK = "DeepSeek не настроен: впиши DEEPSEEK_API_KEY в .env на сервере и перезапусти бота"
 # What ".model" understands; None is Claude.
@@ -29,7 +29,7 @@ MODELS = {"deepseek": DEEPSEEK, "ds": DEEPSEEK, "claude": None, "-": None}
 MAX_DRAFT_CONTEXT = 50
 # ".sum N" reads at most this many messages.
 MAX_SUM = 300
-OUTPUT_COMMANDS = {"help", "rules", "persona", "model", "usage", "top", "stats", "joke"}
+OUTPUT_COMMANDS = {"help", "rules", "persona", "model", "usage", "top", "stats", "joke", "horo"}
 
 HELP = """Всё есть на кнопках в /menu. Перешли сюда сообщение человека, и появятся кнопки для него.
 
@@ -60,6 +60,9 @@ HELP = """Всё есть на кнопках в /menu. Перешли сюда 
 .joke текст — новый текст шуточной кнопки под мемами (без текста — показать, «-» — убрать кнопку)
 .coin @чат / .coin @чат off — монетка там: «монетка, ехать ли на работу?» → да/нет гифкой (.beer — то же)
 .stats @чат — статистика мемов там за всё время: топ, кто жал шуточную кнопку, авторы, оценщики
+.fun @чат / .fun @чат off — золотой фонд цитат, дуэли и гороскоп там / выключить
+.horo @чат — пробный гороскоп чата сюда, в чат не уходит
+.horo style текст — что добавить гороскопу про стиль (без текста — показать, «-» — сбросить)
 .backup — прислать сюда копию правил и базы
 Вместо @user можно +телефон из контактов или #id из .rules.
 
@@ -72,6 +75,9 @@ HELP = """Всё есть на кнопках в /menu. Перешли сюда 
 .filter ai / .filter ai off — Claude удаляет оскорбления в этом чате / перестать
 .memes / .memes off — кнопки «Оцени мем 1–5» под каждым мемом в этом чате / перестать
 .coin / .coin off — монетка в этом чате: «монетка, вопрос?» или «пивная рулетка» → да/нет гифкой
+.fun / .fun off — золотой фонд цитат, дуэли и гороскоп в этом чате / выключить
+.gold — ответом на сообщение: сразу в золотой фонд, без голосования
+.horo — пробный гороскоп этого чата в пульт
 .top — лучшие мемы и авторы недели, прямо в этот чат
 .stats — статистика мемов этого чата за всё время, прямо в этот чат
 .sum [N] — выжимка последних N сообщений чата в пульт (без N — непрочитанного)
@@ -262,6 +268,27 @@ def execute(store: Store, cmd: Command, chat_id: int | None, label: str = "") ->
             )
         return Answer(f"Монетка {scope} выключена" if changed else f"Монетка {scope} и не была включена")
 
+    if cmd.name == "fun":
+        if chat_id is None:
+            return error("В каком чате? Формат: .fun @чат")
+        if cmd.arg.lower() not in ("", "on", "off"):
+            return error("Формат: .fun или .fun off")
+        on = cmd.arg.lower() != "off"
+        changed = store.set_fun(chat_id, on, label)
+        if on:
+            return Answer(
+                f"🎉 Развлечения {scope} включены: «в фонд» ответом на шутку, «цитата», «дуэль @ник», «гороскоп»"
+                if changed else f"Развлечения {scope} уже включены"
+            )
+        return Answer(f"Развлечения {scope} выключены" if changed else f"Развлечения {scope} и не были включены")
+
+    if cmd.name == "horo" and cmd.arg.lower().startswith("style"):
+        style = cmd.arg[len("style"):].strip()
+        if not style:
+            return Answer(f"Стиль гороскопа: {store.horo_style}" if store.horo_style else "Свой стиль гороскопа не задан")
+        store.set_horo_style("" if style == "-" else style)
+        return Answer("Стиль гороскопа сброшен" if style == "-" else "Стиль гороскопа сохранён, проверь: .horo @чат")
+
     if cmd.name == "filter":
         keywords = split_keywords(cmd.arg)
         if not keywords:
@@ -323,6 +350,12 @@ def format_rules(store: Store, chat_id: int | None) -> str:
     ]
     if coin:
         lines.append("Монетка: " + ", ".join(coin))
+    fun = [
+        f"{label} #{c}".strip() for c, label in sorted(store.fun.items())
+        if chat_id is None or c == chat_id
+    ]
+    if fun:
+        lines.append("Цитаты, дуэли, гороскоп: " + ", ".join(fun))
     ai = [
         f"{'🆕 ' if a.auto else ''}{'📝 ' if a.drafts else ''}{a.label} #{c}"
         f"{f' (⏸ ты в чате, ещё {left} мин)' if (left := a.pause_left()) else ''}".strip()

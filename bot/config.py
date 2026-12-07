@@ -64,6 +64,14 @@ class Settings(BaseSettings):
     meme_top_hour: int = 14
     # For meme_top_hour: an IANA name like Europe/Berlin.
     timezone: str = "Europe/Berlin"
+    # The horoscope (".fun", bot.horoscope): Sonnet writes it, Haiku's
+    # sarcasm comes out flat. A request reads a week of the chat: a few cents.
+    horoscope_model: str = "claude-sonnet-5-5"
+    horoscope_effort: str = "medium"
+    horoscope_daily_per_chat: int = 20
+    # Every Monday from this hour (TIMEZONE) each fun chat gets the week's
+    # horoscope by itself; -1 = never.
+    horoscope_hour: int = 10
     # DeepSeek for chats switched to it (".model deepseek"), from
     # https://platform.deepseek.com. Empty key = only Claude.
     deepseek_api_key: str = ""

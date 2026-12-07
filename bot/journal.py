@@ -7,7 +7,6 @@ to be lost on a restart. Calls are synchronous: each is a tiny local query.
 """
 
 import datetime
-import json
 import sqlite3
 import time
 from dataclasses import dataclass
@@ -44,11 +43,23 @@ CREATE TABLE IF NOT EXISTS memes (
     inline_id BLOB, closed INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS memes_chat_ts ON memes (chat_id, ts);
-CREATE TABLE IF NOT EXISTS coin (
-    day TEXT NOT NULL, chat_id INTEGER NOT NULL, question TEXT NOT NULL,
-    outcome TEXT NOT NULL, caption TEXT NOT NULL, queries TEXT NOT NULL,
-    PRIMARY KEY (day, chat_id, question)
+CREATE TABLE IF NOT EXISTS quotes (
+    token INTEGER PRIMARY KEY, chat_id INTEGER NOT NULL, msg_id INTEGER NOT NULL,
+    author_id INTEGER, author TEXT NOT NULL, author_username TEXT NOT NULL DEFAULT '',
+    text TEXT NOT NULL, context_author TEXT NOT NULL DEFAULT '', context TEXT NOT NULL DEFAULT '',
+    ts REAL NOT NULL, said_at REAL NOT NULL, nominator TEXT NOT NULL DEFAULT '',
+    gold INTEGER NOT NULL DEFAULT 0, gold_ts REAL, score REAL, voters INTEGER NOT NULL DEFAULT 0,
+    UNIQUE (chat_id, msg_id)
 );
+CREATE INDEX IF NOT EXISTS quotes_gold ON quotes (chat_id, gold);
+CREATE TABLE IF NOT EXISTS duels (
+    id INTEGER PRIMARY KEY, ts REAL NOT NULL, chat_id INTEGER NOT NULL,
+    challenger_id INTEGER NOT NULL, challenger TEXT NOT NULL,
+    target_id INTEGER NOT NULL, target TEXT NOT NULL,
+    winner_id INTEGER, outcome TEXT NOT NULL, weapon TEXT NOT NULL DEFAULT '',
+    challenger_roll INTEGER, target_roll INTEGER
+);
+CREATE INDEX IF NOT EXISTS duels_chat_ts ON duels (chat_id, ts);
 CREATE TABLE IF NOT EXISTS meme_votes (
     token INTEGER NOT NULL, user_id INTEGER NOT NULL, score INTEGER, joke INTEGER NOT NULL DEFAULT 0,
     name TEXT NOT NULL DEFAULT '',
@@ -122,11 +133,15 @@ class Journal:
             ("memes", "closed INTEGER NOT NULL DEFAULT 0"),
             ("meme_votes", "name TEXT NOT NULL DEFAULT ''"),
             ("meme_votes", "joke_text TEXT"),
+            # "meme", or "quote": a joke up for the golden quotes (bot.quotes).
+            ("memes", "kind TEXT NOT NULL DEFAULT 'meme'"),
         ):
             try:
                 self.db.execute(f"ALTER TABLE {table} ADD COLUMN {column}")
             except sqlite3.OperationalError:
                 pass  # already there
+        # The coin remembered one answer a day per question; it doesn't any more.
+        self.db.execute("DROP TABLE IF EXISTS coin")
         # Memes were rated 1–10 before; now 1–5: 9–10 -> 5, 7–8 -> 4, ...
         if self.get_meta("meme_scale") != "5":
             self.db.execute("UPDATE meme_votes SET score = (score + 1) / 2 WHERE score IS NOT NULL")
@@ -223,20 +238,26 @@ class Journal:
 
     def add_meme(
         self, token: int, chat_id: int, meme_id: int, author_id: int | None, author: str,
-        ts: float | None = None, media_id: int | None = None, repeat_of: int | None = None,
+        ts: float | None = None, media_id: int | None = None, repeat_of: int | None = None, kind: str = "meme",
     ) -> None:
         """media_id: the photo's or the file's id, to spot the same meme again;
-        repeat_of: the token of the meme this one repeats."""
+        repeat_of: the token of the meme this one repeats; kind: "meme", or
+        "quote" for a joke up for the golden quotes."""
         self.db.execute(
-            "INSERT OR REPLACE INTO memes (token, chat_id, meme_id, author_id, author, ts, media_id, repeat_of) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-            (token, chat_id, meme_id, author_id, author, time.time() if ts is None else ts, media_id, repeat_of),
+            "INSERT OR REPLACE INTO memes (token, chat_id, meme_id, author_id, author, ts, media_id, repeat_of, kind) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (token, chat_id, meme_id, author_id, author, time.time() if ts is None else ts, media_id, repeat_of, kind),
         )
+
+    def meme_kind(self, token: int) -> str | None:
+        """"meme" or "quote"; None: no such rating."""
+        row = self.db.execute("SELECT kind FROM memes WHERE token = ?", (token,)).fetchone()
+        return row[0] if row else None
 
     def first_meme_with(self, chat_id: int, media_id: int) -> int | None:
         """The token of the first meme in a chat with this photo or file."""
         row = self.db.execute(
-            "SELECT token FROM memes WHERE chat_id = ? AND media_id = ? ORDER BY ts LIMIT 1", (chat_id, media_id),
+            "SELECT token FROM memes WHERE kind = 'meme' AND chat_id = ? AND media_id = ? ORDER BY ts LIMIT 1", (chat_id, media_id),
         ).fetchone()
         return row[0] if row else None
 
@@ -313,7 +334,7 @@ class Journal:
         return self.db.execute(
             "SELECT m.meme_id, m.author, AVG(v.score), COUNT(v.score) FROM memes m "
             "JOIN meme_votes v ON v.token = m.token AND v.score IS NOT NULL "
-            "WHERE m.chat_id = ? AND m.ts >= ? GROUP BY m.token HAVING COUNT(v.score) >= ? "
+            "WHERE m.kind = 'meme' AND m.chat_id = ? AND m.ts >= ? GROUP BY m.token HAVING COUNT(v.score) >= ? "
             "ORDER BY AVG(v.score) DESC, COUNT(v.score) DESC, m.ts LIMIT ?",
             (chat_id, since, min_voters, limit),
         ).fetchall()
@@ -324,7 +345,7 @@ class Journal:
             "SELECT MAX(author), AVG(score), COUNT(*) FROM ("
             "  SELECT m.author_id, m.author, AVG(v.score) AS score FROM memes m "
             "  JOIN meme_votes v ON v.token = m.token AND v.score IS NOT NULL "
-            "  WHERE m.chat_id = ? AND m.ts >= ? GROUP BY m.token"
+            "  WHERE m.kind = 'meme' AND m.chat_id = ? AND m.ts >= ? GROUP BY m.token"
             ") GROUP BY COALESCE(author_id, author) ORDER BY AVG(score) DESC, COUNT(*) DESC LIMIT ?",
             (chat_id, since, limit),
         ).fetchall()
@@ -335,7 +356,7 @@ class Journal:
         """Who scored at least min_votes memes: name, the average they give, how many."""
         return self.db.execute(
             "SELECT MAX(v.name), AVG(v.score), COUNT(*) FROM meme_votes v JOIN memes m ON m.token = v.token "
-            "WHERE m.chat_id = ? AND m.ts >= ? AND v.score IS NOT NULL "
+            "WHERE m.kind = 'meme' AND m.chat_id = ? AND m.ts >= ? AND v.score IS NOT NULL "
             "GROUP BY v.user_id HAVING COUNT(*) >= ? ORDER BY AVG(v.score)",
             (chat_id, since, min_votes),
         ).fetchall()
@@ -344,7 +365,7 @@ class Journal:
         """The author whose memes got the joke button the most: author, presses."""
         return self.db.execute(
             "SELECT MAX(m.author), SUM(v.joke) FROM memes m JOIN meme_votes v ON v.token = m.token "
-            "WHERE m.chat_id = ? AND m.ts >= ? GROUP BY COALESCE(m.author_id, m.author) "
+            "WHERE m.kind = 'meme' AND m.chat_id = ? AND m.ts >= ? GROUP BY COALESCE(m.author_id, m.author) "
             "HAVING SUM(v.joke) > 0 ORDER BY SUM(v.joke) DESC LIMIT 1",
             (chat_id, since),
         ).fetchone()
@@ -352,7 +373,7 @@ class Journal:
     def top_reposter(self, chat_id: int, since: float) -> tuple[str, int] | None:
         """Who posted the most memes the chat had already seen: author, how many."""
         return self.db.execute(
-            "SELECT MAX(author), COUNT(*) FROM memes WHERE chat_id = ? AND ts >= ? AND repeat_of IS NOT NULL "
+            "SELECT MAX(author), COUNT(*) FROM memes WHERE kind = 'meme' AND chat_id = ? AND ts >= ? AND repeat_of IS NOT NULL "
             "GROUP BY COALESCE(author_id, author) ORDER BY COUNT(*) DESC LIMIT 1",
             (chat_id, since),
         ).fetchone()
@@ -362,11 +383,11 @@ class Journal:
     def meme_totals(self, chat_id: int, since: float = 0) -> tuple[int, int, int, int]:
         """Memes, repeats among them, scores given, joke presses."""
         memes, repeats = self.db.execute(
-            "SELECT COUNT(*), COUNT(repeat_of) FROM memes WHERE chat_id = ? AND ts >= ?", (chat_id, since),
+            "SELECT COUNT(*), COUNT(repeat_of) FROM memes WHERE kind = 'meme' AND chat_id = ? AND ts >= ?", (chat_id, since),
         ).fetchone()
         scores, jokes = self.db.execute(
             "SELECT COUNT(v.score), COALESCE(SUM(v.joke), 0) FROM meme_votes v JOIN memes m ON m.token = v.token "
-            "WHERE m.chat_id = ? AND m.ts >= ?",
+            "WHERE m.kind = 'meme' AND m.chat_id = ? AND m.ts >= ?",
             (chat_id, since),
         ).fetchone()
         return memes, repeats, scores, jokes
@@ -384,7 +405,7 @@ class Journal:
             "  COALESCE(NULLIF((SELECT MAX(name) FROM meme_votes n WHERE n.user_id = v.user_id), ''), 'кто-то') AS name, "
             "  SUM(v.joke) AS presses, MIN(MIN(m.ts)) OVER (PARTITION BY COALESCE(v.joke_text, '')) AS first "
             "  FROM meme_votes v JOIN memes m ON m.token = v.token "
-            "  WHERE m.chat_id = ? AND m.ts >= ? AND m.ts < ? AND v.joke = 1 GROUP BY text, v.user_id"
+            "  WHERE m.kind = 'meme' AND m.chat_id = ? AND m.ts >= ? AND m.ts < ? AND v.joke = 1 GROUP BY text, v.user_id"
             ") ORDER BY first, text, presses DESC, name",
             (chat_id, since, until),
         ).fetchall()
@@ -396,7 +417,7 @@ class Journal:
             "SELECT MAX(author), COUNT(*), AVG(score) FROM ("
             "  SELECT m.author_id, m.author, AVG(v.score) AS score FROM memes m "
             "  LEFT JOIN meme_votes v ON v.token = m.token AND v.score IS NOT NULL "
-            "  WHERE m.chat_id = ? AND m.ts >= ? GROUP BY m.token"
+            "  WHERE m.kind = 'meme' AND m.chat_id = ? AND m.ts >= ? GROUP BY m.token"
             ") GROUP BY COALESCE(author_id, author) ORDER BY COUNT(*) DESC, AVG(score) DESC LIMIT ?",
             (chat_id, since, limit),
         ).fetchall()
@@ -406,29 +427,145 @@ class Journal:
         return self.db.execute(
             "SELECT COALESCE(NULLIF(MAX(v.name), ''), 'кто-то'), COUNT(*), AVG(v.score) "
             "FROM meme_votes v JOIN memes m ON m.token = v.token "
-            "WHERE m.chat_id = ? AND m.ts >= ? AND v.score IS NOT NULL "
+            "WHERE m.kind = 'meme' AND m.chat_id = ? AND m.ts >= ? AND v.score IS NOT NULL "
             "GROUP BY v.user_id ORDER BY COUNT(*) DESC, AVG(v.score) DESC LIMIT ?",
             (chat_id, since, limit),
         ).fetchall()
 
     # Tokens and money.
 
-    # The coin: one answer a day to a question in a chat.
+    # The golden quotes (bot.quotes): jokes nominated in a chat, rated like a
+    # meme (the same token), and the ones that made it.
 
-    def get_coin(self, day: str, chat_id: int, question: str) -> tuple[str, str, list[str]] | None:
-        row = self.db.execute(
-            "SELECT outcome, caption, queries FROM coin WHERE day = ? AND chat_id = ? AND question = ?",
-            (day, chat_id, question),
-        ).fetchone()
-        return (row[0], row[1], json.loads(row[2])) if row else None
-
-    def save_coin(self, day: str, chat_id: int, question: str, outcome: str, caption: str, queries: list[str]) -> None:
-        self.db.execute(
-            "INSERT OR REPLACE INTO coin (day, chat_id, question, outcome, caption, queries) VALUES (?, ?, ?, ?, ?, ?)",
-            (day, chat_id, question, outcome, caption, json.dumps(queries, ensure_ascii=False)),
+    def add_quote(
+        self, token: int, chat_id: int, msg_id: int, author_id: int | None, author: str, author_username: str,
+        text: str, context_author: str = "", context: str = "", said_at: float | None = None,
+        nominator: str = "", gold: bool = False,
+    ) -> bool:
+        """False: this message is already nominated (or in the fund)."""
+        now = time.time()
+        cursor = self.db.execute(
+            "INSERT OR IGNORE INTO quotes (token, chat_id, msg_id, author_id, author, author_username, text, "
+            "context_author, context, ts, said_at, nominator, gold, gold_ts) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (token, chat_id, msg_id, author_id, author, author_username, text, context_author, context, now,
+             now if said_at is None else said_at, nominator, int(gold), now if gold else None),
         )
-        # Yesterday's answers are of no use any more.
-        self.db.execute("DELETE FROM coin WHERE day < ?", (day,))
+        return cursor.rowcount > 0
+
+    def quote_by_message(self, chat_id: int, msg_id: int) -> tuple[int, bool] | None:
+        """Token, whether it's in the fund; None: never nominated."""
+        row = self.db.execute(
+            "SELECT token, gold FROM quotes WHERE chat_id = ? AND msg_id = ?", (chat_id, msg_id),
+        ).fetchone()
+        return (row[0], bool(row[1])) if row else None
+
+    def make_gold(self, token: int, score: float | None = None, voters: int = 0, gold: bool = True) -> None:
+        """A rated quote's verdict: into the fund or not, with its score."""
+        # A quote keeps the time it first went in: that's its number in the fund.
+        self.db.execute(
+            "UPDATE quotes SET gold = ?, gold_ts = CASE WHEN ? THEN COALESCE(gold_ts, ?) END, score = ?, voters = ? "
+            "WHERE token = ?",
+            (int(gold), int(gold), time.time(), score, voters, token),
+        )
+
+    def drop_quote(self, token: int) -> None:
+        """A nomination whose vote never started: as if it never happened."""
+        self.db.execute("DELETE FROM quotes WHERE token = ?", (token,))
+        self.db.execute("DELETE FROM memes WHERE token = ?", (token,))
+
+    def is_gold(self, token: int) -> bool:
+        row = self.db.execute("SELECT gold FROM quotes WHERE token = ?", (token,)).fetchone()
+        return bool(row and row[0])
+
+    def gold_quotes(self, chat_id: int, since: float = 0) -> list[dict]:
+        """The chat's fund, the oldest first: every column by name, plus its number in the fund."""
+        cursor = self.db.execute(
+            "SELECT * FROM quotes WHERE chat_id = ? AND gold = 1 ORDER BY gold_ts, token", (chat_id,),
+        )
+        names = [c[0] for c in cursor.description]
+        rows = [dict(zip(names, row, strict=True)) | {"number": n} for n, row in enumerate(cursor.fetchall(), 1)]
+        return [r for r in rows if r["gold_ts"] >= since]
+
+    def quote_authors(self, chat_id: int, since: float = 0, limit: int = 10) -> list[tuple[str, int]]:
+        """Who has the most quotes in the fund: name, quotes."""
+        return self.db.execute(
+            "SELECT MAX(author), COUNT(*) FROM quotes WHERE chat_id = ? AND gold = 1 AND gold_ts >= ? "
+            "GROUP BY COALESCE(author_id, author) ORDER BY COUNT(*) DESC, MAX(author) LIMIT ?",
+            (chat_id, since, limit),
+        ).fetchall()
+
+    def person_quotes(self, chat_id: int, user_id: int) -> int:
+        """How many of this person's quotes are in the fund."""
+        return self.db.execute(
+            "SELECT COUNT(*) FROM quotes WHERE chat_id = ? AND author_id = ? AND gold = 1", (chat_id, user_id),
+        ).fetchone()[0]
+
+    def person_memes(self, chat_id: int, user_id: int, since: float) -> tuple[int, float | None]:
+        """This person's memes since a time: how many, the average of their averages."""
+        return self.db.execute(
+            "SELECT COUNT(*), AVG(score) FROM ("
+            "  SELECT AVG(v.score) AS score FROM memes m "
+            "  LEFT JOIN meme_votes v ON v.token = m.token AND v.score IS NOT NULL "
+            "  WHERE m.kind = 'meme' AND m.chat_id = ? AND m.author_id = ? AND m.ts >= ? GROUP BY m.token"
+            ")",
+            (chat_id, user_id, since),
+        ).fetchone()
+
+    # Duels (bot.duel).
+
+    def add_duel(
+        self, chat_id: int, challenger_id: int, challenger: str, target_id: int, target: str,
+        winner_id: int | None, outcome: str, weapon: str = "",
+        challenger_roll: int | None = None, target_roll: int | None = None, ts: float | None = None,
+    ) -> None:
+        """outcome: "shot" (fought with dice), "draw" (no winner), "coward" (the
+        target never answered) or "refused" (the target backed out): the
+        challenger wins both."""
+        self.db.execute(
+            "INSERT INTO duels (ts, chat_id, challenger_id, challenger, target_id, target, winner_id, outcome, "
+            "weapon, challenger_roll, target_roll) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (time.time() if ts is None else ts, chat_id, challenger_id, challenger, target_id, target,
+             winner_id, outcome, weapon, challenger_roll, target_roll),
+        )
+
+    def duel_table(self, chat_id: int, since: float = 0) -> list[tuple[int, str, int, int, int]]:
+        """Each duelist: user id, name, wins, losses, times they chickened out;
+        the most wins first."""
+        rows: dict[int, list] = {}
+        for c_id, c_name, t_id, t_name, winner_id, outcome in self.db.execute(
+            "SELECT challenger_id, challenger, target_id, target, winner_id, outcome FROM duels "
+            "WHERE chat_id = ? AND ts >= ? ORDER BY ts",
+            (chat_id, since),
+        ):
+            for user_id, name in ((c_id, c_name), (t_id, t_name)):
+                row = rows.setdefault(user_id, [user_id, name, 0, 0, 0])
+                row[1] = name  # the latest name
+                if winner_id is None:
+                    continue  # a draw: nobody won, nobody lost
+                if winner_id == user_id:
+                    row[2] += 1
+                else:
+                    row[3] += 1
+                    if outcome in ("coward", "refused"):
+                        row[4] += 1
+        return sorted(
+            (tuple(r) for r in rows.values()), key=lambda r: (-r[2], r[3], r[1]),
+        )
+
+    def duel_streak(self, chat_id: int, user_id: int) -> int:
+        """Wins in a row of this person's latest duels (draws don't count); 0
+        if the latest was a loss."""
+        streak = 0
+        for (winner_id,) in self.db.execute(
+            "SELECT winner_id FROM duels WHERE chat_id = ? AND ? IN (challenger_id, target_id) "
+            "AND winner_id IS NOT NULL ORDER BY ts DESC, id DESC",
+            (chat_id, user_id),
+        ):
+            if winner_id != user_id:
+                break
+            streak += 1
+        return streak
 
     def add_usage(
         self, model: str, kind: str, usage: Usage, cost: float, chat_id: int | None = None,

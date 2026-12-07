@@ -15,8 +15,12 @@ from bot import memes as memes_module
 from bot.coin import Coin
 from bot.commands import Answer, error
 from bot.config import Settings, get_settings
+from bot.duel import Duels
+from bot.fun import Writer
+from bot.horoscope import Horoscope
 from bot.journal import Journal, format_usage
 from bot.memes import MemeRatings
+from bot.quotes import Quotes
 from bot.rules import Cooldown
 from bot.store import Store
 
@@ -43,6 +47,8 @@ class Assistant:
         self.ai_available = ai_available
         self.ai: AiResponder | None = None  # set once the AI is up
         self.memes: MemeRatings | None = None
+        self.quotes: Quotes | None = None
+        self.horoscope: Horoscope | None = None
         self.send_backup: Callable[[], Awaitable[None]] | None = None  # set once the panel is up
         self._tasks: set[asyncio.Task] = set()
 
@@ -209,6 +215,19 @@ class Assistant:
             return Answer(f"Лимит ИИ для {label or chat_id} сброшен")
         if cmd.name == "usage":
             return Answer(self.usage())
+        if cmd.name == "horo" and not cmd.arg.lower().startswith("style"):
+            if chat_id is None:
+                return error("Какой чат? Формат: .horo @чат")
+            if not self.ai_available or self.horoscope is None:
+                return error(commands.NO_AI)
+            self._background(self.horoscope.test(chat_id, label))
+            return Answer("🔮 Пишу пробный гороскоп, пришлю сюда")
+        if cmd.name == "gold":
+            if self.quotes is None:
+                return error("Золотой фонд ещё не запустился")
+            if chat_id is None or cmd.target:
+                return error("Напиши .gold в чате, ответом на сообщение")
+            return Answer(await self.quotes.add_gold(chat_id, reply_to))
         if cmd.name == "top":
             if chat_id is None:
                 return error("Какой чат? Формат: .top @чат")
@@ -247,8 +266,12 @@ def setup_userbot(
     client: TelegramClient, assistant: Assistant, store: Store,
     cooldown: Cooldown, notify: Callable[[str], Awaitable[None]], panel_id: int,
     ai: "AiResponder | None", insults: "InsultFilter | None" = None,
-    memes: MemeRatings | None = None, coin: Coin | None = None,
+    memes: MemeRatings | None = None, coin: Coin | None = None, games: list | None = None,
 ) -> None:
+    # The chat games (bot.quotes, bot.duel, bot.horoscope): each takes a
+    # message meant for it and answers from my account.
+    games = games or []
+
     @client.on(events.NewMessage(outgoing=True))
     async def on_command(event) -> None:
         if event.chat_id == panel_id:
@@ -259,11 +282,16 @@ def setup_userbot(
             return  # a meme rating or the top, not me writing
         if coin is not None and coin.is_own(event):
             return  # the coin's answer
+        if any(game.is_own(event) for game in games):
+            return  # a game's answer
         # A forwarded message is someone else's text, even if it starts with a dot.
         cmd = None if event.fwd_from else commands.parse(event.raw_text)
         if cmd is None:
             if coin is not None and await coin.on_message(event.message):
                 return
+            for game in games:
+                if await game.on_message(event.message):
+                    return
             if memes is not None:
                 await memes.on_message(event.message)  # my memes get rated too
             if ai is not None:
@@ -334,6 +362,9 @@ def setup_userbot(
             return  # two auto-responders talking to each other never ends well
         if coin is not None and await coin.on_message(event.message):
             return  # "монетка, ...?" is for the coin, not the AI
+        for game in games:
+            if await game.on_message(event.message):
+                return  # "в фонд", "дуэль @...", "гороскоп": not for the AI
         if memes is not None:
             await memes.on_message(event.message)
         mention_id = event.id if event.mentioned else None
@@ -414,14 +445,27 @@ async def run() -> None:
     coin = Coin(
         client, store, journal, api, settings.ai_filter_model, ZoneInfo(settings.timezone),
     )
-    if store.memes and not bot_me.bot_inline_placeholder:
+    tz = ZoneInfo(settings.timezone)
+    quotes = Quotes(client, store, journal, memes, tz)
+    duels = Duels(
+        client, store, journal, Writer(api, settings.ai_filter_model, journal, "duel", 50, tz=tz), tz,
+    )
+    horoscope = Horoscope(
+        client, store, journal,
+        Writer(api, settings.horoscope_model, journal, "horoscope", settings.horoscope_daily_per_chat,
+               settings.horoscope_effort, tz),
+        notify, settings.horoscope_hour, tz,
+    )
+    if (store.memes or store.fun) and not bot_me.bot_inline_placeholder:
         await notify(memes_module.NO_INLINE)
     setup_userbot(
         client, assistant, store, Cooldown(settings.reply_cooldown_seconds), notify, bot_me.id, ai, insults,
-        memes, coin,
+        memes, coin, [quotes, duels, horoscope],
     )
     assistant.ai = ai
     assistant.memes = memes
+    assistant.quotes = quotes
+    assistant.horoscope = horoscope
     panel.setup(bot, assistant, store, owner_id=me.id, webapp_url=settings.webapp_url)
     if settings.webapp_url:
         # Imported only when needed, like the AI: aiohttp is a few MB.
@@ -459,7 +503,7 @@ async def run() -> None:
         log.info("DeepSeek on: %s, effort %s", ai.deepseek.model, ai.deepseek.effort or "default")
     # A restart I didn't make (a crash, the server rebooting) shows up here.
     await notify("🟢 Бот запущен")
-    jobs = [client.run_until_disconnected(), bot.run_until_disconnected(), memes.run()]
+    jobs = [client.run_until_disconnected(), bot.run_until_disconnected(), memes.run(), horoscope.run()]
     if settings.healthcheck_url:
         jobs.append(monitor.heartbeat([client, bot], settings.healthcheck_url))
     if settings.backup_days > 0:

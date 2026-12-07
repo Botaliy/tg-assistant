@@ -127,6 +127,10 @@ def person_screen(store: Store, chat_id: int, label: str, deepseek_available: bo
         Button.inline("🪙 Выключить монетку", f"coin:{chat_id}:off".encode()) if chat_id in store.coin
         else Button.inline("🪙 Монетка", f"coin:{chat_id}:on".encode())
     )
+    fun = (
+        Button.inline("🎉 Выключить цитаты, дуэли, гороскоп", f"fun:{chat_id}:off".encode()) if chat_id in store.fun
+        else Button.inline("🎉 Цитаты, дуэли, гороскоп", f"fun:{chat_id}:on".encode())
+    )
     on_deepseek = store.chat_models.get(chat_id) == DEEPSEEK
     rules = [r for r in store.rules if r.chat_id == chat_id]
     ai_chat = store.ai_chats.get(chat_id)
@@ -156,6 +160,7 @@ def person_screen(store: Store, chat_id: int, label: str, deepseek_available: bo
          Button.inline("🚫 Фильтр слов", f"act:filter:{chat_id}".encode())],
         [insults, memes],
         [coin],
+        [fun],
         [ai, Button.inline("✍️ Ответить ИИ", f"ans:{chat_id}".encode())],
         [Button.inline("📝 Черновик ИИ", f"draftnow:{chat_id}".encode()),
          Button.inline("♻️ Сбросить лимит ИИ", f"reset:{chat_id}".encode())],
@@ -358,6 +363,13 @@ def setup(bot: TelegramClient, assistant, store: Store, owner_id: int, webapp_ur
             label = labels.get(chat_id) or await assistant.label_for(chat_id)
             store.set_coin(chat_id, mode == "on", label)
             await event.answer("Монетка включена: пишите там «монетка, вопрос?»" if mode == "on" else "Монетка выключена")
+            await edit(event, person_screen(store, chat_id, label, assistant.deepseek_available))
+        elif name == "fun":
+            chat, _, mode = arg.partition(":")
+            chat_id = int(chat)
+            label = labels.get(chat_id) or await assistant.label_for(chat_id)
+            store.set_fun(chat_id, mode == "on", label)
+            await event.answer("Цитаты, дуэли и гороскоп включены" if mode == "on" else "Цитаты, дуэли и гороскоп выключены")
             await edit(event, person_screen(store, chat_id, label, assistant.deepseek_available))
         elif name == "aimode":
             chat, _, mode = arg.partition(":")
