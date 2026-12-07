@@ -243,7 +243,10 @@ async function start() {
     return;
   }
   $("chats").hidden = state.chats.length < 2;
-  const wanted = Number(new URLSearchParams(location.search).get("chat"));
+  // "?startapp=fund_m123" (the link in the chat) or "?chat=-123" (the panel's button).
+  const param = (tg.initDataUnsafe && tg.initDataUnsafe.start_param) || "";
+  const m = param.match(/^fund_(m?)(\d+)$/);
+  const wanted = m ? (m[1] ? -1 : 1) * Number(m[2]) : Number(new URLSearchParams(location.search).get("chat"));
   openChat(state.chats.find((c) => c.id === wanted) || state.chats[0]);
 }
 

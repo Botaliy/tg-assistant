@@ -2,7 +2,8 @@
 
 Only the account the userbot is logged into may use it. The one thing it
 does for anyone: "/start fund_<chat>" (the link under "золотой фонд" in a
-chat) answers with a button opening the golden quotes (bot.webapp). Besides buttons it
+chat before it opened the Mini App directly) answers with a button opening
+the golden quotes (bot.webapp). Besides buttons it
 understands the same text commands (".mute @vasya"), and a forwarded message
 brings up actions for its author.
 

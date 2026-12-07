@@ -264,11 +264,12 @@ class Quotes(Speaker):
         return quote
 
     def app_link(self, chat_id: int) -> str:
-        """A link that opens the chat's fund in the Mini App: the panel bot's
-        /start, which answers with its button."""
+        """A link that opens the chat's fund right over the chat: the panel
+        bot's Main Mini App (set to WEBAPP_URL/fund in @BotFather), told
+        which chat in its start parameter."""
         from bot.panel import fund_payload  # the panel imports half the bot
 
-        return f"https://t.me/{self.panel_bot}?start={fund_payload(chat_id)}" if self.panel_bot else ""
+        return f"https://t.me/{self.panel_bot}?startapp={fund_payload(chat_id)}" if self.panel_bot else ""
 
     async def on_message(self, message) -> bool:
         """True when the message was for the golden quotes."""
