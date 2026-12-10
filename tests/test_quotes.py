@@ -298,6 +298,11 @@ def test_gold_puts_it_in_right_away(tmp_path):
     assert run(quotes.add_gold(CHAT, 5)) == "В фонде под №1: цитата, автор — Вася"
     assert client.sent[-1][1] == "🏆 В фонде под №1: цитата, автор — Вася" and client.sent[-1][2] == 5
     assert run(quotes.add_gold(CHAT, 5)) == "Это уже в фонде под №1"
+    quotes.panel_bot = "panel_bot"  # the Mini App is on: the answer links to the fund
+    assert run(quotes.add_gold(CHAT, 5)) == "Это уже в фонде под №1"
+    assert client.sent[-1][1:] == (
+        '🏆 Это уже в фонде под №1\n📜 <a href="https://t.me/panel_bot?startapp=fund_m1001234">Весь фонд</a>', 5, "html",
+    )
     with pytest.raises(ValueError):
         run(quotes.add_gold(CHAT, None))
 

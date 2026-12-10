@@ -342,7 +342,7 @@ class Quotes(Speaker):
         except (RPCError, ValueError):
             nominator = ""
         answer = await self._save(chat_id, target, nominator, message.sender_id)
-        await self.say(chat_id, answer, reply_to=target.id)
+        await self._confirm(chat_id, answer, target.id)
 
     async def add_gold(self, chat_id: int, reply_to_id: int | None) -> str:
         """".gold" as a reply: "в фонд" from the panel; the answer for the panel."""
@@ -353,8 +353,17 @@ class Quotes(Speaker):
         if target is None:
             raise ValueError("Не вижу это сообщение")
         answer = await self._save(chat_id, target, "", None)
-        await self.say(chat_id, answer, reply_to=target.id)
+        await self._confirm(chat_id, answer, target.id)
         return answer.removeprefix("🏆 ")
+
+    async def _confirm(self, chat_id: int, answer: str, reply_to: int) -> None:
+        """"В фонде под №5" with a link to the whole fund in the Mini App."""
+        url = self.app_link(chat_id) if "в фонде под №" in answer.casefold() else ""
+        if not url:
+            await self.say(chat_id, answer, reply_to=reply_to)
+            return
+        text = f'{html.escape(answer)}\n📜 <a href="{html.escape(url)}">Весь фонд</a>'
+        await self.say(chat_id, text, reply_to=reply_to, html=True)
 
     def _delete_files(self, chat_id: int, *names: str) -> None:
         for name in names:
