@@ -1,8 +1,11 @@
 import asyncio
 import datetime
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+
+from telethon import types
 
 from bot import commands
 from bot.journal import Journal
@@ -67,7 +70,7 @@ def make(tmp_path, on=True, rates=True):
         store.set_fun(CHAT, True, "Друзья")
     journal = Journal(tmp_path / "assistant.db")
     client, memes = FakeUserbot(), FakeMemes(rates)
-    quotes = Quotes(client, store, journal, memes, datetime.UTC)
+    quotes = Quotes(client, store, journal, memes, datetime.UTC, tmp_path / "fund")
     return quotes, client, journal, memes
 
 
@@ -85,69 +88,137 @@ def test_nominations():
     assert is_nomination("в цитатник") and not is_nomination("в фонд пенсионный") and not is_nomination("")
 
 
-def test_a_reply_puts_the_joke_up_for_a_vote(tmp_path):
+def test_a_reply_puts_it_in_the_fund_right_away(tmp_path):
     quotes, client, journal, memes = make(tmp_path)
     setup = message(1, "а кто пиво брал?", sender=PETYA)
     joke = message(2, "я брал, но выпил", reply=setup)
     assert run(quotes.on_message(message(3, "в фонд", sender=PETYA, reply=joke)))
-    (chat_id, reply_to, token), = memes.rated
-    assert (chat_id, reply_to) == (CHAT, 2)
-    assert journal.meme_kind(token) == "quote" and journal.get_meme(token)[0] == VASYA
-    assert journal.quote_by_message(CHAT, 2) == (token, False)
-    assert memes.on_quote_closed == quotes.judge
-    # Asked again: it's already being voted on.
+    assert memes.rated == []  # no vote
+    (q,) = journal.gold_quotes(CHAT)
+    assert (q["text"], q["context"], q["context_author"], q["nominator_id"], q["media"]) == (
+        "я брал, но выпил", "а кто пиво брал?", "Петя", PETYA, "",
+    )
+    assert client.sent[-1][1:3] == ("🏆 В фонде под №1: цитата, автор — Вася", 2)
+    # Asked again: it's there already.
     run(quotes.on_message(message(4, "золото", sender=ME, reply=joke)))
-    assert len(memes.rated) == 1 and "уже на голосовании" in client.sent[-1][1]
+    assert client.sent[-1][1] == "🏆 Это уже в фонде под №1" and len(journal.gold_quotes(CHAT)) == 1
 
 
-def test_nominating_needs_text_and_the_chat_turned_on(tmp_path):
-    quotes, client, _, memes = make(tmp_path)
-    photo = message(2, "")
-    assert run(quotes.on_message(message(3, "в фонд", reply=photo)))
-    assert memes.rated == [] and "только текст" in client.sent[-1][1]
-    (tmp_path / "off").mkdir()
-    off, *_ = make(tmp_path / "off", on=False)
-    assert not run(off.on_message(message(3, "в фонд", reply=message(2, "шутка"))))
+def test_memes_and_videos_go_in_with_their_files(tmp_path):
+    quotes, client, journal, _ = make(tmp_path)
+    downloads = []
+
+    async def download_media(target, file, thumb=None):
+        downloads.append((target.id, Path(file).name, thumb))
+        Path(file).write_bytes(b"x")
+        return file
+
+    client.download_media = download_media
+    meme = message(2, "")
+    meme.media, meme.photo, meme.file = types.MessageMediaPhoto(), object(), SimpleNamespace(size=1000, ext=".jpg")
+    video = message(4, "смотри до конца")
+    video.media, video.video = types.MessageMediaDocument(), object()
+    video.file = SimpleNamespace(size=2000, ext=".html", width=640, height=360, duration=12.5)
+    huge = message(6, "")
+    huge.media, huge.video = types.MessageMediaDocument(), object()
+    huge.file = SimpleNamespace(size=10**9, ext=".mp4")
+    sticker = message(8, "https://youtu.be/x")  # a link's preview photo isn't a meme
+    sticker.photo, sticker.media = object(), types.MessageMediaWebPage(types.WebPageEmpty(1))
+    for n, target in ((3, meme), (5, video), (7, huge), (9, sticker)):
+        run(quotes.on_message(message(n, "в фонд", sender=PETYA, reply=target)))
+    fund = journal.gold_quotes(CHAT)
+    assert [(q["media"], q["text"]) for q in fund] == [
+        ("photo", ""), ("video", "смотри до конца"), ("video", ""), ("", "https://youtu.be/x"),
+    ]
+    assert (fund[1]["width"], fund[1]["height"], fund[1]["duration"]) == (640, 360, 12.5)
+    assert fund[0]["file"] == f"{fund[0]['token']}.jpg" and fund[0]["thumb"] == ""
+    assert fund[1]["file"] == f"{fund[1]['token']}.mp4" and fund[1]["thumb"] == f"{fund[1]['token']}_t.jpg"
+    assert fund[2]["file"] == ""  # too big: kept as a link
+    assert [d[0] for d in downloads] == [2, 4, 4] and downloads[2][2] == -1
+    assert (tmp_path / "fund" / str(CHAT) / fund[0]["file"]).exists()
+    assert "мем, автор — Вася" in client.sent[0][1]
+
+    # "цитата 1" sends the meme itself, with the caption.
+    sent_files = []
+
+    async def send_file(chat_id, path, caption, parse_mode, reply_to, supports_streaming, video_note, attributes, thumb):
+        sent_files.append((Path(path).name, caption, reply_to))
+        if attributes:
+            sent_files.append((attributes[0].w, attributes[0].h, attributes[0].duration, Path(thumb).name))
+        return SimpleNamespace(id=900)
+
+    client.send_file = send_file
+    run(quotes.on_message(message(10, "цитата 1")))
+    caption = '🏆 <b>Золотой фонд</b> · №1\n— <b>Вася</b>, 3 марта 2026 · <a href="https://t.me/c/1234/2">в чате</a>'
+    assert sent_files == [(fund[0]["file"], caption, 10)]
+    run(quotes.on_message(message(12, "цитата 2")))
+    assert sent_files[-1] == (640, 360, 12, fund[1]["thumb"])
+    run(quotes.on_message(message(11, "цитата 3")))  # no file: a text with the link
+    assert "🎬 Видео" in client.sent[-1][1]
+
+    text = format_fund(fund, journal.quote_authors(CHAT), kinds=journal.fund_kinds(CHAT))
+    assert "4 записи (2 видео, 1 цитата, 1 мем)" in text and "№1 🖼 мем — Вася" in text
+
+
+def test_out_of_the_fund(tmp_path):
+    quotes, client, journal, _ = make(tmp_path)
+    (tmp_path / "fund" / str(CHAT)).mkdir(parents=True)
+    joke, other = message(2, "шутка"), message(4, "ещё шутка")
+    run(quotes.on_message(message(3, "в фонд", sender=PETYA, reply=joke)))
+    run(quotes.on_message(message(5, "в фонд", sender=PETYA, reply=other)))
+    first = journal.gold_quotes(CHAT)[0]
+    journal.db.execute("UPDATE quotes SET file = 'f.jpg' WHERE token = ?", (first["token"],))
+    (tmp_path / "fund" / str(CHAT) / "f.jpg").write_bytes(b"x")
+    # Only whoever put it in (or me) takes it out.
+    run(quotes.on_message(message(6, "из фонда", sender=VASYA, reply=joke)))
+    assert "только тот, кто положил" in client.sent[-1][1] and len(journal.gold_quotes(CHAT)) == 2
+    run(quotes.on_message(message(7, "Из фонда!", sender=PETYA, reply=joke)))
+    assert client.sent[-1][1].startswith("🗑 №1 убран из фонда")
+    assert [q["text"] for q in journal.gold_quotes(CHAT)] == ["ещё шутка"]
+    assert not (tmp_path / "fund" / str(CHAT) / "f.jpg").exists()
+    # A reply to the bot's own "в фонде под №1" works too.
+    answer = message(8, "🏆 В фонде под №1: цитата, автор — Вася", sender=ME)
+    answer.out, answer.reply_to_msg_id = True, 4
+    mine = message(9, "из фонда", sender=ME)
+    mine.out = True
+    mine.is_reply, mine.get_reply_message = True, (lambda: _coro(answer))
+    run(quotes.on_message(mine))
+    assert journal.gold_quotes(CHAT) == []
+    run(quotes.on_message(message(10, "из фонда", sender=PETYA, reply=joke)))
+    assert "и так нет" in client.sent[-1][1]
+
+
+async def _coro(value):
+    return value
 
 
 @pytest.mark.parametrize("scores, gold", [([5, 4, 4], True), ([5, 5], False), ([5, 4, 2], False), ([5, 4, 3], True)])
-def test_the_vote_decides(tmp_path, scores, gold):
+def test_an_old_vote_still_decides(tmp_path, scores, gold):
     quotes, _, journal, memes = make(tmp_path)
+    journal.add_quote(7, CHAT, 2, VASYA, "Вася", "", "шутка")
+    journal.add_meme(7, CHAT, 2, VASYA, "Вася", kind="quote")
+    assert memes.on_quote_closed == quotes.judge
+    vote(journal, 7, scores)
+    quotes.judge(7)
+    assert journal.is_gold(7) is gold
+
+
+def test_an_old_vote_gives_way_to_the_fund(tmp_path):
+    quotes, client, journal, _ = make(tmp_path)
+    journal.add_quote(7, CHAT, 2, VASYA, "Вася", "", "шутка")
+    journal.add_meme(7, CHAT, 2, VASYA, "Вася", kind="quote")
+    vote(journal, 7, [2])
+    quotes.judge(7)
+    assert not journal.is_gold(7)
     run(quotes.on_message(message(3, "в фонд", sender=PETYA, reply=message(2, "шутка"))))
-    token = memes.rated[0][2]
-    vote(journal, token, scores)
-    quotes.judge(token)
-    assert journal.is_gold(token) is gold
-    assert len(journal.gold_quotes(CHAT)) == int(gold)
-
-
-def test_gold_survives_the_vote_closing(tmp_path):
-    quotes, client, journal, memes = make(tmp_path)
-    joke = message(2, "шутка")
-    client.messages[2] = joke
-    run(quotes.on_message(message(3, "в фонд", sender=PETYA, reply=joke)))
-    token = memes.rated[0][2]
-    vote(journal, token, [2])
-    run(quotes.add_gold(CHAT, 2))
+    assert journal.is_gold(7) and client.sent[-1][1] == "🏆 Это уже в фонде под №1"
     gold_ts = journal.gold_quotes(CHAT)[0]["gold_ts"]
-    quotes.judge(token)  # the hour is up: one vote doesn't take it back out
-    quotes.judge(token)  # a late click on the old card
-    assert journal.is_gold(token) and journal.gold_quotes(CHAT)[0]["gold_ts"] == gold_ts
-
-
-def test_a_vote_that_never_started_can_be_tried_again(tmp_path):
-    quotes, client, journal, memes = make(tmp_path, rates=False)
-    joke = message(2, "шутка")
-    run(quotes.on_message(message(3, "в фонд", sender=PETYA, reply=joke)))
-    assert "Не получилось" in client.sent[-1][1] and journal.quote_by_message(CHAT, 2) is None
-    assert journal.meme_kind(memes.rated[0][2]) is None
-    memes.rates = True
-    run(quotes.on_message(message(4, "в фонд", sender=PETYA, reply=joke)))
-    assert len(memes.rated) == 2 and journal.quote_by_message(CHAT, 2) is not None
+    quotes.judge(7)  # a late click on the old card
+    assert journal.is_gold(7) and journal.gold_quotes(CHAT)[0]["gold_ts"] == gold_ts
 
 
 def test_without_a_reply_it_is_the_message_above(tmp_path):
-    quotes, client, journal, memes = make(tmp_path)
+    quotes, client, journal, _ = make(tmp_path)
     card = message(9, "Оцени мем")
     card.via_bot_id = 1
     above = message(8, "шутка сверху", sender=PETYA)
@@ -159,15 +230,17 @@ def test_without_a_reply_it_is_the_message_above(tmp_path):
 
     client.iter_messages = iter_messages
     assert run(quotes.on_message(message(10, "в фонд!")))
-    assert memes.rated[0][1] == 8 and journal.quote_by_message(CHAT, 8) is not None
+    assert journal.quote_by_message(CHAT, 8) is not None and client.sent[-1][2] == 8
+
+
+def test_the_fund_needs_the_chat_turned_on(tmp_path):
+    off, *_ = make(tmp_path, on=False)
+    assert not run(off.on_message(message(3, "в фонд", reply=message(2, "шутка"))))
 
 
 def test_quotes_dont_count_as_memes(tmp_path):
-    quotes, _, journal, memes = make(tmp_path)
+    quotes, _, journal, _ = make(tmp_path)
     run(quotes.on_message(message(3, "в фонд", sender=PETYA, reply=message(2, "шутка"))))
-    token = memes.rated[0][2]
-    vote(journal, token, [5, 5, 5])
-    quotes.judge(token)
     assert journal.best_memes(CHAT, 0) == [] and journal.meme_totals(CHAT) == (0, 0, 0, 0)
     top = format_top(journal, CHAT, journal.gold_quotes(CHAT)[0]["gold_ts"] + 60)
     assert "💬 Цитата недели (№1): «шутка» — Вася" in top
@@ -187,7 +260,7 @@ def test_picking_a_quote(tmp_path):
     assert quotes.pick(CHAT, "2")["text"] == "шутка 2" and quotes.pick(CHAT, "№1")["number"] == 1
     assert "№5 нет" in quotes.pick(CHAT, "5")
     assert quotes.pick(CHAT, "@vasya")["author"] == "Вася" and quotes.pick(CHAT, "петя")["author"] == "Петя"
-    assert "ни одной цитаты" in quotes.pick(CHAT, "@nobody")
+    assert "пока ничего" in quotes.pick(CHAT, "@nobody")
     # Random ones don't repeat while there are others.
     quotes._recent.clear()
     assert {quotes.pick(CHAT, "")["number"] for _ in range(2)} == {1, 2}
@@ -204,7 +277,7 @@ def test_showing_quotes(tmp_path):
     assert "Вася &lt;3" in text and "⭐ 4.6 · 👥 5" in text and "https://t.me/c/1234/7" in text
     assert not run(quotes.on_message(message(9, "цитата великого человека: ...")))
     assert run(quotes.on_message(message(10, "золотой фонд")))
-    assert "1 цитата" in client.sent[-1][1] and "Главные острословы" in client.sent[-1][1]
+    assert "1 запись" in client.sent[-1][1] and "Главные острословы" in client.sent[-1][1]
 
 
 def test_format_fund_and_quote(tmp_path):
@@ -214,7 +287,7 @@ def test_format_fund_and_quote(tmp_path):
         add(journal, n, score=n / 2)
     fund = journal.gold_quotes(CHAT)
     text = format_fund(fund, journal.quote_authors(CHAT))
-    assert text.index("№7") < text.index("№6") and "№1 «" not in text  # the best five
+    assert text.index("№7") < text.index("№3") and "№2 💬" not in text  # the latest five
     assert "1. Вася — 7" in text
     assert "№3" in format_quote(fund[2], datetime.UTC) and "· ⭐ 1.5 · 👥 3" in format_quote(fund[2], datetime.UTC)
 
@@ -222,9 +295,9 @@ def test_format_fund_and_quote(tmp_path):
 def test_gold_puts_it_in_right_away(tmp_path):
     quotes, client, _, _ = make(tmp_path)
     client.messages[5] = message(5, "лучшая шутка")
-    assert run(quotes.add_gold(CHAT, 5)) == "Цитата №1 в золотом фонде"
-    assert client.sent[-1][1] == "🏆 Цитата ушла в золотой фонд под №1" and client.sent[-1][2] == 5
-    assert run(quotes.add_gold(CHAT, 5)) == "Это уже в золотом фонде"
+    assert run(quotes.add_gold(CHAT, 5)) == "В фонде под №1: цитата, автор — Вася"
+    assert client.sent[-1][1] == "🏆 В фонде под №1: цитата, автор — Вася" and client.sent[-1][2] == 5
+    assert run(quotes.add_gold(CHAT, 5)) == "Это уже в фонде под №1"
     with pytest.raises(ValueError):
         run(quotes.add_gold(CHAT, None))
 

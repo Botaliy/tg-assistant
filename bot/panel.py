@@ -451,7 +451,7 @@ def setup(bot: TelegramClient, assistant, store: Store, owner_id: int, webapp_ur
         fund = fund_chat(event.message.raw_text or "")
         if fund is not None and webapp_url:
             await event.reply(
-                "🏆 Золотой фонд: все цитаты чата, поиск и главные острословы",
+                "🏆 Золотой фонд: цитаты, мемы и видео чата, поиск и главные острословы",
                 buttons=fund_button(webapp_url, fund),
             )
             return

@@ -197,6 +197,17 @@ class Journal:
             # The bookmaker's line Claude gives a bet (bot.bets).
             ("bets", "odds_yes REAL"),
             ("bets", "odds_no REAL"),
+            # The fund keeps memes and videos too (bot.quotes): what it is
+            # ("photo", "video", "gif", "round"; "" for text), its file and the
+            # video's cover under data/fund/<chat>/ ("" when it's too big to keep).
+            ("quotes", "media TEXT NOT NULL DEFAULT ''"),
+            ("quotes", "file TEXT NOT NULL DEFAULT ''"),
+            ("quotes", "thumb TEXT NOT NULL DEFAULT ''"),
+            ("quotes", "nominator_id INTEGER"),
+            # A video's size and length, to send it back without reading the file.
+            ("quotes", "width INTEGER"),
+            ("quotes", "height INTEGER"),
+            ("quotes", "duration REAL"),
         ):
             try:
                 self.db.execute(f"ALTER TABLE {table} ADD COLUMN {column}")
@@ -502,16 +513,18 @@ class Journal:
     def add_quote(
         self, token: int, chat_id: int, msg_id: int, author_id: int | None, author: str, author_username: str,
         text: str, context_author: str = "", context: str = "", said_at: float | None = None,
-        nominator: str = "", gold: bool = False,
+        nominator: str = "", gold: bool = False, nominator_id: int | None = None,
+        media: str = "", file: str = "", thumb: str = "", video: tuple | None = None,
     ) -> bool:
         """False: this message is already nominated (or in the fund)."""
         now = time.time()
         cursor = self.db.execute(
             "INSERT OR IGNORE INTO quotes (token, chat_id, msg_id, author_id, author, author_username, text, "
-            "context_author, context, ts, said_at, nominator, gold, gold_ts) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "context_author, context, ts, said_at, nominator, gold, gold_ts, nominator_id, media, file, thumb, "
+            "width, height, duration) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (token, chat_id, msg_id, author_id, author, author_username, text, context_author, context, now,
-             now if said_at is None else said_at, nominator, int(gold), now if gold else None),
+             now if said_at is None else said_at, nominator, int(gold), now if gold else None,
+             nominator_id, media, file, thumb, *(video or (None, None, None))),
         )
         return cursor.rowcount > 0
 
@@ -531,6 +544,12 @@ class Journal:
             (int(gold), int(gold), time.time(), score, voters, token),
         )
 
+    def quote(self, token: int) -> dict | None:
+        """One quote by its token, every column by name (no number)."""
+        cursor = self.db.execute("SELECT * FROM quotes WHERE token = ?", (token,))
+        row = cursor.fetchone()
+        return dict(zip([c[0] for c in cursor.description], row, strict=True)) if row else None
+
     def drop_quote(self, token: int) -> None:
         """A nomination whose vote never started: as if it never happened."""
         self.db.execute("DELETE FROM quotes WHERE token = ?", (token,))
@@ -548,6 +567,12 @@ class Journal:
         names = [c[0] for c in cursor.description]
         rows = [dict(zip(names, row, strict=True)) | {"number": n} for n, row in enumerate(cursor.fetchall(), 1)]
         return [r for r in rows if r["gold_ts"] >= since]
+
+    def fund_kinds(self, chat_id: int) -> dict[str, int]:
+        """What the fund holds: kind ("" for text) -> how many."""
+        return dict(self.db.execute(
+            "SELECT media, COUNT(*) FROM quotes WHERE chat_id = ? AND gold = 1 GROUP BY media", (chat_id,),
+        ).fetchall())
 
     def quote_authors(self, chat_id: int, since: float = 0, limit: int = 10) -> list[tuple[str, int]]:
         """Who has the most quotes in the fund: name, quotes."""

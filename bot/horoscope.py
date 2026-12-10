@@ -189,7 +189,7 @@ class Horoscope(Speaker):
             lines.append(f"ставки в чате за всё время: угадал {bets[2]}, мимо {bets[3]}")
         quotes = self.journal.person_quotes(chat_id, person.user_id)
         if quotes:
-            lines.append(f"цитат в золотом фонде чата: {quotes}")
+            lines.append(f"его шуток и мемов в золотом фонде чата: {quotes}")
         return "; ".join(lines)
 
     def prompt(self, chat_id: int, week: Week, people: list[Person], now: float) -> str:

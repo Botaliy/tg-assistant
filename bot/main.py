@@ -447,7 +447,7 @@ async def run() -> None:
         client, store, journal, api, settings.ai_filter_model, ZoneInfo(settings.timezone),
     )
     tz = ZoneInfo(settings.timezone)
-    quotes = Quotes(client, store, journal, memes, tz)
+    quotes = Quotes(client, store, journal, memes, tz, settings.data_path / "fund")
     if settings.webapp_url:
         quotes.panel_bot = bot_me.username
     duels = Duels(

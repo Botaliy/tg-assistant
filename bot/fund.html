@@ -63,6 +63,11 @@
     overflow-wrap: anywhere; }
   .quote { margin-top: 8px; padding-left: 10px; border-left: 3px solid var(--gold); font-size: 17px;
     white-space: pre-wrap; overflow-wrap: anywhere; }
+  .media { display: block; width: calc(100% + 28px); margin: 10px -14px 0; max-height: 70vh;
+    object-fit: contain; background: color-mix(in srgb, var(--hint) 12%, transparent); }
+  .media.round { width: 240px; height: 240px; margin: 10px auto 0; border-radius: 50%; object-fit: cover; }
+  .gone { margin-top: 10px; padding: 18px; border-radius: 10px; text-align: center; color: var(--hint);
+    background: var(--field); font-size: 14px; }
   .sign { margin-top: 12px; display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--hint);
     white-space: nowrap; }
   .sign .who { min-width: 0; overflow: hidden; text-overflow: ellipsis; font-size: 15px; font-weight: 600;
@@ -87,11 +92,12 @@
     <div class="sub" id="sub"></div>
   </div>
   <div class="chips" id="chats" hidden></div>
+  <div class="chips" id="kinds" hidden></div>
   <div class="chips" id="authors" hidden></div>
   <div class="bar" id="bar" hidden>
     <input class="search" id="search" type="search" placeholder="Поиск" autocomplete="off" enterkeyhint="search">
     <div class="seg" id="sorts"></div>
-    <button class="dice" id="dice" title="Случайная цитата" aria-label="Случайная цитата">🎲</button>
+    <button class="dice" id="dice" title="Случайное из фонда" aria-label="Случайное из фонда">🎲</button>
   </div>
   <div id="list"></div>
   <div class="empty" id="empty" hidden></div>
@@ -104,7 +110,13 @@ const SORTS = [["best", "⭐", "Лучшие"], ["new", "🆕", "Новые"], [
 // Telegram's seven avatar gradients: red, orange, violet, green, cyan, blue, pink.
 const AVATARS = [["#ff885e", "#ff516a"], ["#ffcd6a", "#ffa85c"], ["#82b1ff", "#665fff"], ["#a0de7e", "#54cb68"],
   ["#53edd6", "#28c9b7"], ["#72d5fd", "#2a9ef1"], ["#e0a2f3", "#d669ed"]];
-const state = {chats: [], chat: null, quotes: [], sort: "best", author: null, query: ""};
+// What an entry is: its "media" -> the chip's label.
+const KINDS = [["", "💬 Цитаты"], ["photo", "🖼 Мемы"], ["video", "🎬 Видео"], ["gif", "🎞 Гифки"], ["round", "⭕ Кружки"]];
+const state = {chats: [], chat: null, quotes: [], sort: "new", author: null, kind: null, query: ""};
+
+function countWord(n) {
+  return `${n} ${plural(n, "запись", "записи", "записей")}`;
+}
 
 function el(tag, cls, text) {
   const node = document.createElement(tag);
@@ -168,7 +180,10 @@ function chipRow(container, items, active, onPick) {
 }
 
 function sortRow() {
-  $("sorts").replaceChildren(...SORTS.map(([key, icon, label]) => {
+  // "Best" only means something while there are jokes from the days of voting.
+  const sorts = state.quotes.some((q) => q.score !== null) ? SORTS : SORTS.filter(([key]) => key !== "best");
+  if (!sorts.some(([key]) => key === state.sort)) state.sort = "new";
+  $("sorts").replaceChildren(...sorts.map(([key, icon, label]) => {
     const button = el("button", key === state.sort ? "on" : "", icon);
     button.title = label;
     button.setAttribute("aria-label", label);
@@ -186,6 +201,7 @@ function visible() {
   const query = state.query.trim().toLowerCase();
   let quotes = state.quotes.filter((q) =>
     (!state.author || authorKey(q) === state.author) &&
+    (state.kind === null || (q.media || "") === state.kind) &&
     (!query || [q.text, q.context, q.author, q.context_author].some((s) => (s || "").toLowerCase().includes(query))));
   if (state.sort === "best") {
     quotes = quotes.slice().sort((a, b) => (b.score ?? -1) - (a.score ?? -1) || b.voters - a.voters || a.number - b.number);
@@ -203,7 +219,8 @@ function card(q) {
   if (q.score !== null && q.voters) head.append(el("span", "", `⭐ ${q.score.toFixed(1)} · 👥 ${q.voters}`));
   box.append(head);
   if (q.context) box.append(el("div", "ctx", (q.context_author ? q.context_author + ": " : "") + q.context));
-  box.append(el("div", "quote", q.text));
+  if (q.media) box.append(mediaOf(q));
+  if (q.text) box.append(el("div", "quote", q.text));
   const sign = el("div", "sign");
   sign.append(avatar(q.author_id, q.author), el("span", "who", q.author), el("span", "date", dateOf(q.said_at)));
   if (q.url) {
@@ -216,9 +233,48 @@ function card(q) {
   return box;
 }
 
+function mediaOf(q) {
+  if (!q.src) {
+    const name = {photo: "Мем", video: "Видео", gif: "Гифка", round: "Кружок"}[q.media] || "Файл";
+    return el("div", "gone", `${name} слишком большой для фонда — он в чате`);
+  }
+  if (q.media === "photo") {
+    const img = el("img", "media");
+    img.loading = "lazy";
+    img.decoding = "async";
+    img.alt = "";
+    img.src = q.src;
+    return img;
+  }
+  const video = el("video", "media" + (q.media === "round" ? " round" : ""));
+  video.playsInline = true;
+  video.preload = "none";
+  if (q.poster) video.poster = q.poster;
+  if (q.media === "gif") {
+    // A gif plays by itself, silently, only while it's on screen.
+    video.muted = true;
+    video.loop = true;
+    video.preload = "metadata";
+    gifs.observe(video);
+  } else {
+    video.controls = true;
+    if (q.media === "round") video.loop = true;
+  }
+  video.src = q.src;
+  return video;
+}
+
+const gifs = new IntersectionObserver((entries) => {
+  for (const {target, isIntersecting} of entries) {
+    if (isIntersecting) target.play().catch(() => {});
+    else target.pause();
+  }
+}, {threshold: 0.3});
+
 function render() {
+  sortRow();  // first: it may fall back to "new"
+  gifs.disconnect();  // the cards are made anew
   const quotes = visible();
-  sortRow();
   const counts = new Map();
   for (const q of state.quotes) {
     const key = authorKey(q);
@@ -232,9 +288,15 @@ function render() {
   chipRow($("authors"), [[null, "Все", state.quotes.length],
     ...authors.map(([k, v]) => [k, v.name, v.count, avatar(v.id, v.name)])],
     state.author, (key) => { state.author = key; render(); });
+  const kinds = new Map();
+  for (const q of state.quotes) kinds.set(q.media || "", (kinds.get(q.media || "") || 0) + 1);
+  $("kinds").hidden = kinds.size < 2;
+  chipRow($("kinds"), [[null, "Всё", state.quotes.length],
+    ...KINDS.filter(([key]) => kinds.has(key)).map(([key, label]) => [key, label, kinds.get(key)])],
+    state.kind, (key) => { state.kind = key; render(); });
   $("dice").disabled = quotes.length < 2;
   if (!state.quotes.length) {
-    showEmpty("🏆", "Фонд пока пуст. Ответь в чате на смешное сообщение «в фонд» — чат проголосует, и лучшие шутки останутся тут навсегда");
+    showEmpty("🏆", "Фонд пока пуст. Ответь в чате «в фонд» на смешное сообщение, мем или видео — и оно останется тут навсегда");
     return;
   }
   if (!quotes.length) {
@@ -248,20 +310,22 @@ function render() {
 async function openChat(chat) {
   state.chat = chat;
   state.author = null;
+  state.kind = null;
   state.quotes = [];
   $("authors").hidden = true;
+  $("kinds").hidden = true;
   // Empty chats stay out of the switcher, the open one is always there.
   const shown = state.chats.filter((c) => c.count > 0 || c.id === chat.id);
   $("chats").hidden = shown.length < 2;
   chipRow($("chats"), shown.map((c) => [c.id, c.label, c.count]), chat.id, (id) => {
     openChat(state.chats.find((c) => c.id === id));
   });
-  $("sub").textContent = `${chat.label} · ${chat.count} ${plural(chat.count, "цитата", "цитаты", "цитат")}`;
+  $("sub").textContent = `${chat.label} · ${countWord(chat.count)}`;
   try {
     const data = await api("api/fund/" + chat.id);
     if (state.chat !== chat) return;  // another chat was picked meanwhile
     state.quotes = data.quotes;
-    $("sub").textContent = `${data.label} · ${data.quotes.length} ${plural(data.quotes.length, "цитата", "цитаты", "цитат")}`;
+    $("sub").textContent = `${data.label} · ${countWord(data.quotes.length)}`;
     $("bar").hidden = !data.quotes.length;
     render();
   } catch (e) {

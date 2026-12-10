@@ -139,6 +139,34 @@ def test_the_fund_is_for_the_chat_members(tmp_path):
     asyncio.run(go())
 
 
+def test_fund_media_needs_a_signed_link(tmp_path):
+    store = Store(tmp_path / "rules.json")
+    store.set_fun(5, True, "Друзья")
+    journal = Journal(tmp_path / "assistant.db")
+    journal.add_quote(1, 5, 10, 7, "Вася", "", "", gold=True, media="photo", file="1.jpg")
+    journal.add_quote(2, 5, 11, 7, "Вася", "", "", gold=True, media="video", file="", thumb="")
+    (tmp_path / "fund" / "5").mkdir(parents=True)
+    (tmp_path / "fund" / "5" / "1.jpg").write_bytes(b"meme")
+    assistant = Assistant(MembersClient(), store, journal, ai_available=False)
+    assistant.quotes = SimpleNamespace(media_dir=tmp_path / "fund")
+
+    async def go():
+        async with TestClient(TestServer(build_app(assistant, TOKEN, OWNER))) as client:
+            fund = await (await client.get("/api/fund/5", headers=auth(signed(user_id=7)))).json()
+            photo, video = fund["quotes"]
+            assert photo["media"] == "photo" and photo["src"].startswith("fund/media/5/1.jpg?e=")
+            assert video["media"] == "video" and video["src"] == "" and video["poster"] == ""
+            response = await client.get("/" + photo["src"])
+            assert response.status == 200 and await response.read() == b"meme"
+            # Tampered with, or for another file: no.
+            assert (await client.get("/" + photo["src"][:-1] + "x")).status == 403
+            assert (await client.get("/" + photo["src"].replace("1.jpg", "2.jpg"))).status == 403
+            assert (await client.get("/fund/media/5/1.jpg")).status == 403
+            assert (await client.get("/fund/media/5/..%2Frules.json?e=1&s=x")).status == 404
+
+    asyncio.run(go())
+
+
 class FlakyClient(FakeClient):
     """A blip first; then user 8 is unknown until the chat's members are listed."""
 

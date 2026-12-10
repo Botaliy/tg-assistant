@@ -349,10 +349,12 @@ def format_stats(journal: Journal, chat_id: int, joke: str = "") -> str:
 
     if reposter := journal.top_reposter(chat_id, 0):
         lines += ["", f"🔁 Главный баянист: {reposter[0]} ×{reposter[1]}"]
-    fund = journal.gold_quotes(chat_id)
-    if fund:
+    kinds = journal.fund_kinds(chat_id)
+    if kinds:
+        from bot.quotes import kinds_word  # it imports this module
+
         authors = ", ".join(f"{name} ×{count}" for name, count in journal.quote_authors(chat_id, limit=3))
-        lines += ["", f"🏆 Золотой фонд: {len(fund)} {plural(len(fund), 'цитата', 'цитаты', 'цитат')} · {authors}"]
+        lines += ["", f"🏆 Золотой фонд: {kinds_word(kinds)} · {authors}"]
     return "\n".join(lines)
 
 

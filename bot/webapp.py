@@ -14,7 +14,9 @@ One page is for the friends too: the golden quotes ("/fund", bot.quotes).
 "золотой фонд" in a chat links to the panel bot's /start fund_<chat>, the
 bot answers with a button that opens it. Its API lets anyone with Telegram's
 initData in, but shows a chat's fund only to that chat's members (the
-userbot checks), and only reads.
+userbot checks), and only reads. Its memes and videos come from
+/fund/media/<chat>/<file>: <img> and <video> can't send initData, so the
+fund's answer gives each one a link signed with the bot token for a day.
 """
 
 import asyncio
@@ -40,6 +42,7 @@ PAGE = Path(__file__).with_name("webapp.html")
 FUND_PAGE = Path(__file__).with_name("fund.html")
 MEMBER_CACHE_SECONDS = 600
 MAX_AUTH_AGE_SECONDS = 24 * 3600
+MEDIA_LINK_SECONDS = 24 * 3600
 # What the page may run: the panel's commands, minus deleting messages.
 COMMANDS = {
     "ai", "noai", "model", "persona", "reply", "filter", "unrule", "mute", "unmute",
@@ -72,6 +75,20 @@ def init_data_user(init_data: str, bot_token: str, now: float | None = None) -> 
     if not 0 <= age <= MAX_AUTH_AGE_SECONDS or not isinstance(user_id, int):
         return None
     return user_id
+
+
+def media_signature(bot_token: str, chat_id: int, name: str, expires: int) -> str:
+    key = hmac.new(b"FundMedia", bot_token.encode(), hashlib.sha256).digest()
+    return hmac.new(key, f"{chat_id}/{name}/{expires}".encode(), hashlib.sha256).hexdigest()[:32]
+
+
+def media_link(bot_token: str, chat_id: int, name: str, now: float | None = None) -> str:
+    """A link to a fund file, relative to the page, good for a day or so (the
+    expiry is rounded to the hour, so the browser's cache keeps working)."""
+    if not name:
+        return ""
+    expires = (int(now or time.time()) // 3600 + 1) * 3600 + MEDIA_LINK_SECONDS
+    return f"fund/media/{chat_id}/{name}?e={expires}&s={media_signature(bot_token, chat_id, name, expires)}"
 
 
 def build_app(assistant, bot_token: str, owner_id: int) -> web.Application:
@@ -152,7 +169,7 @@ def build_app(assistant, bot_token: str, owner_id: int) -> web.Application:
         chats = []
         for chat_id, chat_label in sorted(store.fun.items(), key=lambda item: item[1].lower()):
             if await is_member(chat_id, user_id):
-                chats.append({"id": chat_id, "label": chat_label, "count": len(journal.gold_quotes(chat_id))})
+                chats.append({"id": chat_id, "label": chat_label, "count": sum(journal.fund_kinds(chat_id).values())})
         return web.json_response({"chats": chats})
 
     async def fund(request: web.Request) -> web.Response:
@@ -169,9 +186,31 @@ def build_app(assistant, bot_token: str, owner_id: int) -> web.Application:
                     "context_author": q["context_author"], "author": q["author"], "author_id": q["author_id"],
                     "said_at": q["said_at"], "score": q["score"], "voters": q["voters"],
                     "nominator": q["nominator"], "url": link(chat_id, q["msg_id"]),
+                    "media": q["media"], "src": media_link(bot_token, chat_id, q["file"]),
+                    "poster": media_link(bot_token, chat_id, q["thumb"]),
                 }
                 for q in journal.gold_quotes(chat_id)
             ],
+        })
+
+    async def fund_media(request: web.Request) -> web.StreamResponse:
+        """A meme or a video of the fund, by a link the fund's answer signed."""
+        chat_id, name = int(request.match_info["chat_id"]), request.match_info["name"]
+        try:
+            expires = int(request.query.get("e", ""))
+        except ValueError:
+            expires = 0
+        expected = media_signature(bot_token, chat_id, name, expires)
+        if expires < time.time() or not hmac.compare_digest(request.query.get("s", ""), expected):
+            return web.Response(status=403, text="Ссылка устарела, открой фонд заново")
+        folder = getattr(assistant.quotes, "media_dir", None)
+        path = folder / str(chat_id) / name if folder is not None else None
+        if path is None or not path.is_file():
+            return web.Response(status=404, text="Файла нет")
+        return web.FileResponse(path, headers={
+            "Cache-Control": "private, max-age=86400",
+            "X-Content-Type-Options": "nosniff",
+            "Content-Security-Policy": "sandbox",
         })
 
     def label(chat_id: int) -> str:
@@ -267,6 +306,7 @@ def build_app(assistant, bot_token: str, owner_id: int) -> web.Application:
     app.router.add_get("/fund", fund_page)
     app.router.add_get("/api/fund", fund_chats)
     app.router.add_get(r"/api/fund/{chat_id:-?\d{1,20}}", fund)
+    app.router.add_get(r"/fund/media/{chat_id:-?\d{1,20}}/{name:\d{1,20}(?:_t)?\.[a-z0-9]{1,5}}", fund_media)
     app.router.add_get("/api/state", state)
     app.router.add_post("/api/command", command)
     app.router.add_post(r"/api/drafts/{id:\d+}/{action:send|redo|drop}", draft_action)
