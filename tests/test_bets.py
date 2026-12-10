@@ -192,7 +192,7 @@ def test_votes_edit_the_card_once(tmp_path):
     assert run(bets, message(4, "минус", sender=TIMA, reply_to=101)) == [True]
     assert len(client.edits) == 1
     run(bets, message(5, "верю", sender=TIMA, reply_to=101))
-    assert "Против: никого" in client.edits[-1][1]
+    assert "Против: пока никого" in client.edits[-1][1] and "Приём ставок открыт" in client.edits[-1][1]
     # "да" not as a reply isn't a vote; chatter under the card isn't either.
     assert run(bets, message(6, "да", sender=PETYA), message(7, "ахаха", sender=PETYA, reply_to=101)) == [False, False]
 
@@ -381,3 +381,11 @@ def test_a_card_lost_to_a_restart_comes_out(tmp_path):
 def test_a_huge_number_is_not_a_bet_number(tmp_path):
     bets, _, _ = make(tmp_path)
     assert run(bets, message(1, "ставка 99999999999999999999999")) == [False]
+
+
+def test_a_long_remark_is_cut_at_a_sentence():
+    from bot.bets import trim_remark
+
+    text = "Первая фраза. " * 30
+    cut = trim_remark(text, 60)
+    assert cut.endswith("фраза.") and len(cut) <= 60
