@@ -71,7 +71,7 @@ CREATE TABLE IF NOT EXISTS bets (
     stake TEXT NOT NULL DEFAULT '', remark TEXT NOT NULL DEFAULT '',
     status TEXT NOT NULL DEFAULT 'open', locked INTEGER NOT NULL DEFAULT 0,
     closed_ts REAL, closed_by TEXT NOT NULL DEFAULT '', owner_judged INTEGER NOT NULL DEFAULT 0,
-    card_id INTEGER, card_ts REAL,
+    card_id INTEGER, card_ts REAL, odds_yes REAL, odds_no REAL,
     UNIQUE (chat_id, number)
 );
 CREATE INDEX IF NOT EXISTS bets_chat_status ON bets (chat_id, status);
@@ -146,18 +146,20 @@ class Bet:
     card_id: int | None  # the bet's card, the latest one
     card_ts: float | None
     owner_judged: bool  # I gave the verdict: only I can turn it over
+    odds_yes: float | None  # the line: what "сбудется" pays
+    odds_no: float | None  # and what "не сбудется" pays
+
+    @property
+    def odds(self) -> tuple[float, float]:
+        """The line, or the house's even one for a bet that has none."""
+        return (self.odds_yes or DEFAULT_ODDS, self.odds_no or DEFAULT_ODDS)
 
 
 BET_COLUMNS = (
     "id, chat_id, number, ts, author_id, author, text, stake, remark, status, locked, closed_ts, card_id, card_ts, "
-    "owner_judged"
+    "owner_judged, odds_yes, odds_no"
 )
-
-
-def bet_odds(yes: int, no: int) -> tuple[float | None, float | None]:
-    """The tote's odds of each side: everyone's stakes split among the winners."""
-    total = yes + no
-    return (round(total / yes, 2) if yes else None, round(total / no, 2) if no else None)
+DEFAULT_ODDS = 1.9
 
 
 def claude_cost(model: str, usage: Usage) -> float | None:
@@ -192,6 +194,9 @@ class Journal:
             ("meme_votes", "joke_text TEXT"),
             # "meme", or "quote": a joke up for the golden quotes (bot.quotes).
             ("memes", "kind TEXT NOT NULL DEFAULT 'meme'"),
+            # The bookmaker's line Claude gives a bet (bot.bets).
+            ("bets", "odds_yes REAL"),
+            ("bets", "odds_no REAL"),
         ):
             try:
                 self.db.execute(f"ALTER TABLE {table} ADD COLUMN {column}")
@@ -713,8 +718,14 @@ class Journal:
         self.db.execute("UPDATE bets SET card_id = ?, card_ts = ? WHERE id = ?", (message_id, ts, bet_id))
         self.link_bet_message(row[0], message_id, bet_id)
 
-    def set_bet_remark(self, bet_id: int, remark: str) -> None:
-        self.db.execute("UPDATE bets SET remark = ? WHERE id = ?", (remark, bet_id))
+    def set_bet_remark(
+        self, bet_id: int, remark: str, odds: tuple[float, float] | None = None,
+    ) -> None:
+        """The bookmaker's comment and line."""
+        yes, no = odds or (None, None)
+        self.db.execute(
+            "UPDATE bets SET remark = ?, odds_yes = ?, odds_no = ? WHERE id = ?", (remark, yes, no, bet_id),
+        )
 
     def vote_bet(self, bet_id: int, user_id: int, name: str, side: bool) -> bool:
         """False: the bet takes no votes (closed, locked) or the vote is the same."""
@@ -757,8 +768,9 @@ class Journal:
         the other way (it keeps the day it was settled). False: nothing to
         change (lost a race, the same verdict).
 
-        Only a bet both sides were in pays: the winners get the odds of their
-        side as points. A bet nobody argued with counts for nobody."""
+        Points as at a bookmaker's, a stake of one: a winner gets the odds of
+        their side less the stake, a loser loses the stake. Only a bet both
+        sides were in pays: one nobody argued with counts for nobody."""
         ts = time.time() if ts is None else ts
         with self.db:
             self.db.execute("BEGIN IMMEDIATE")
@@ -787,10 +799,10 @@ class Journal:
             if not yes or not no:
                 self.db.execute("UPDATE bet_votes SET points = NULL WHERE bet_id = ?", (bet_id,))
                 return True
-            odds = bet_odds(yes, no)[0 if won else 1] or 0.0
+            odds = self.get_bet(bet_id).odds[0 if won else 1]
             self.db.execute(
-                "UPDATE bet_votes SET points = CASE WHEN side = ? THEN ? ELSE 0 END WHERE bet_id = ?",
-                (int(won), odds, bet_id),
+                "UPDATE bet_votes SET points = CASE WHEN side = ? THEN ? ELSE -1 END WHERE bet_id = ?",
+                (int(won), round(odds - 1, 2), bet_id),
             )
         return True
 
@@ -815,7 +827,7 @@ class Journal:
             "SELECT v.user_id, "
             "  (SELECT v2.name FROM bet_votes v2 JOIN bets b2 ON b2.id = v2.bet_id "
             "   WHERE v2.user_id = v.user_id AND b2.chat_id = ? ORDER BY v2.ts DESC LIMIT 1), "
-            "  SUM(v.points > 0), SUM(v.points = 0), ROUND(SUM(v.points), 2) "
+            "  SUM(v.points > 0), SUM(v.points < 0), ROUND(SUM(v.points), 2) "
             "FROM bet_votes v JOIN bets b ON b.id = v.bet_id "
             "WHERE b.chat_id = ? AND b.status IN ('won', 'lost') AND b.closed_ts >= ? AND v.points IS NOT NULL "
             "GROUP BY v.user_id",

@@ -17,7 +17,7 @@ from bot.bets import (
     week_awards,
 )
 from bot.fun import Writer
-from bot.journal import Journal, bet_odds
+from bot.journal import Journal
 from bot.store import Store
 
 CHAT, OTHER = 5, 6
@@ -55,7 +55,7 @@ class FakeUserbot:
 
 
 class FakeApi:
-    def __init__(self, text="Аналитики конторы не сомневаются."):
+    def __init__(self, text="КФ: 1.20 / 4.00\nАналитики конторы не сомневаются."):
         self.text, self.requests, self.messages = text, [], self
 
     async def create(self, **kwargs):
@@ -130,11 +130,20 @@ def test_said_of():
         "lost", None, "won"]
 
 
-def test_odds():
-    assert bet_odds(2, 1) == (1.5, 3.0)
-    assert bet_odds(1, 0) == (1.0, None)
-    assert bet_odds(0, 0) == (None, None)
-    assert bet_odds(0, 2) == (None, 1.0)
+def test_the_line_from_claude():
+    from bot.bets import parse_line
+
+    assert parse_line("КФ: 1.15 / 5.50\nАналитики не сомневаются.") == ((1.15, 5.5), "Аналитики не сомневаются.")
+    assert parse_line("**Кф 1,05 / 12**\nФраза") == ((1.05, 12.0), "Фраза")
+    assert parse_line("КФ: 1.00 / 900\nСправка") == ((1.01, 50.0), "Справка")
+    assert parse_line("КФ: 1.15 / 5.50 — Аналитики считают.") == ((1.15, 5.5), "Аналитики считают.")
+    assert parse_line("1. КФ: 1.15 к 5.50 (сбудется / не сбудется)\nСправка")[0] == (1.15, 5.5)
+    assert parse_line("Коэффициенты: 1,15 — 5,50\nСправка") == ((1.15, 5.5), "Справка")
+    assert parse_line("Линия: 1.15 ~ 5.50\nСправка") == (None, "Справка")  # unread: not on the card
+    yes, no = parse_line("КФ: 8 / 12")[0]  # no margin: fitted
+    assert yes < no and 1.0 < 1 / yes + 1 / no < 1.15
+    assert parse_line("Просто фраза без линии.") == (None, "Просто фраза без линии.")
+    assert parse_line(None) == (None, "")
 
 
 def test_a_bet_gets_a_card(tmp_path):
@@ -144,7 +153,7 @@ def test_a_bet_gets_a_card(tmp_path):
     card, reply_to = client.sent[-1]
     assert reply_to == 1 and card.startswith("🎰 БК «Свои люди» · Ставка №1")
     assert "«Тимофей нахуярится на выхах»" in card and "На кону: сотку" in card
-    assert "✅ За (1): Вася" in card and "📋 Аналитики конторы не сомневаются." in card
+    assert "✅ Сбудется · кф 1.20 · Вася" in card and "❌ Не сбудется · кф 4.00 · пока никого — кто рискнёт?" in card and "📋 Аналитики конторы не сомневаются." in card
     assert "<bet>" in api.requests[0]["messages"][0]["content"]
     bet = journal.bet_by_number(CHAT, 1)
     assert bet.card_id == 101 and journal.bet_by_message(CHAT, 1).id == bet.id
@@ -187,12 +196,12 @@ def test_votes_edit_the_card_once(tmp_path):
     asyncio.run(scenario())
     assert len(client.edits) == 1
     msg, card = client.edits[0]
-    assert msg == 101 and "✅ За (2) · коэф. 1.50: Вася, Петя" in card and "❌ Против (1) · коэф. 3.00: Тимофей" in card
+    assert msg == 101 and "✅ Сбудется · кф 1.90 · Вася, Петя" in card and "❌ Не сбудется · кф 1.90 · Тимофей" in card
     # The same vote again changes nothing; a new mind does.
     assert run(bets, message(4, "минус", sender=TIMA, reply_to=101)) == [True]
     assert len(client.edits) == 1
     run(bets, message(5, "верю", sender=TIMA, reply_to=101))
-    assert "Против: пока никого" in client.edits[-1][1] and "Приём ставок открыт" in client.edits[-1][1]
+    assert "Не сбудется · кф 1.90 · пока никого" in client.edits[-1][1] and "Приём ставок открыт" in client.edits[-1][1]
     # "да" not as a reply isn't a vote; chatter under the card isn't either.
     assert run(bets, message(6, "да", sender=PETYA), message(7, "ахаха", sender=PETYA, reply_to=101)) == [False, False]
 
@@ -209,10 +218,10 @@ def test_the_author_settles_and_prophets_score(tmp_path):
     run(bets, message(5, "Сбылось!", reply_to=101))
     result, reply_to = client.sent[-1]
     assert reply_to == 101 and result.startswith("✅ Ставка №1 СЫГРАЛА")
-    assert "🤑 Угадали (×1.50): Вася, Петя" in result and "🤡 Мимо: Тимофей" in result and "Контора поздравляет." in result
+    assert "🤑 Угадали (кф 1.90, +0.90): Вася, Петя" in result and "🤡 Мимо (−1.00): Тимофей" in result and "Контора поздравляет." in result
     assert "Исход: сбылось" in api.requests[-1]["messages"][0]["content"]
     assert client.edits[-1][1].startswith("🎰 ✅ СЫГРАЛА")
-    assert journal.bet_prophets(CHAT) == [(VASYA, "Вася", 1, 0, 1.5), (PETYA, "Петя", 1, 0, 1.5), (TIMA, "Тимофей", 0, 1, 0.0)]
+    assert journal.bet_prophets(CHAT) == [(VASYA, "Вася", 1, 0, 0.9), (PETYA, "Петя", 1, 0, 0.9), (TIMA, "Тимофей", 0, 1, -1.0)]
     # Votes after the verdict.
     run(bets, message(6, "за", sender=TIMA, reply_to=101))
     assert "Касса закрыта, Тимофей" in client.sent[-1][0]
@@ -222,7 +231,7 @@ def test_the_author_settles_and_prophets_score(tmp_path):
     run(bets, message(8, "ставка 1 не сбылась", sender=ME))
     assert client.sent[-1][0].startswith("⚖️ Апелляция удовлетворена")
     assert journal.get_bet(1).status == "lost"
-    assert journal.bet_prophets(CHAT)[0] == (TIMA, "Тимофей", 1, 0, 3.0)
+    assert journal.bet_prophets(CHAT)[0] == (TIMA, "Тимофей", 1, 0, 0.9)
 
 
 def test_by_number(tmp_path):
@@ -290,18 +299,19 @@ def test_lists_and_tables(tmp_path):
     run(bets, message(1, "ставки"), message(2, "пророки"))
     assert "Открытых ставок нет" in client.sent[0][0] and "Пророки пока в тени" in client.sent[1][0]
     run(bets, message(3, "ставка: Петя опоздает"), message(4, "ставки"))
-    assert "№1 «Петя опоздает» — Вася · 1:0" in client.sent[-1][0]
+    assert "№1 «Петя опоздает» — Вася · кф 1.90 / 1.90 · 1:0" in client.sent[-1][0]
     old = journal.add_bet(CHAT, VASYA, "Вася", "старая", "", 50, ts=time.time() - 20 * 86400)
     journal.lock_bet(old.id)
     text = format_open(journal.open_bets(CHAT), time.time())
     assert "🔒 🕸 висит 20 дней" in text
     rows = [(1, "Петя", 3, 1, 4.5), (2, "Вася", 0, 2, 0.0)]
-    assert "1. Петя — 4.50 очк. · угадал 3 из 4 (75%)" in format_prophets(rows)
+    assert "1. Петя — +4.50 · угадал 3 из 4 (75%)" in format_prophets(rows)
 
 
 def test_own_texts_are_not_bets():
     bet = SimpleNamespace(
         id=1, number=7, author_id=1, author="Вася", text="x", stake="", remark="r", status="open", locked=False,
+        odds=(1.9, 1.9),
     )
     card = format_card(bet, [(1, "Вася", True, None)])
     assert CREATE.match(card) is None and BY_NUMBER.match(card) is None
@@ -316,7 +326,7 @@ def test_week_awards(tmp_path):
         journal.close_bet(bet.id, "won", "Вася")
     awards = week_awards(journal, CHAT, now - 10)
     assert awards == [
-        "🔮 Пророк недели: Вася — угадал 2 из 2", "🤡 Анти-пророк недели: Петя — мимо 2 раза",
+        "🔮 Пророк недели: Вася — угадал 2 из 2, +1.80", "🤡 Анти-пророк недели: Петя — мимо 2 раза, −2.00",
         "🎰 Ставок за неделю: 2, ждут расчёта: 0",
     ]
     assert week_awards(journal, CHAT, now + 10) == []
@@ -334,10 +344,19 @@ def test_answers_to_the_verdict_count_and_my_verdict_stands(tmp_path):
     assert journal.get_bet(1).status == "lost"
 
 
-def test_one_sided_bets_score_nothing(tmp_path):
-    bets, client, journal = make(tmp_path)
-    run(bets, message(1, "ставка: солнце взойдёт"), message(2, "сбылось", reply_to=101))
-    assert "очков нет" in client.sent[-1][0] and journal.bet_prophets(CHAT) == []
+def test_a_bet_without_a_rival_scores_nothing(tmp_path):
+    bets, client, journal = make(tmp_path, FakeApi("КФ: 8 / 1.1\nСправка."))
+    run(bets, message(1, "ставка: съем 50 пельменей"), message(2, "сбылось", reply_to=101))
+    assert "спорить было не с кем, очков нет" in client.sent[-1][0] and journal.bet_prophets(CHAT) == []
+
+
+def test_the_line_pays(tmp_path):
+    bets, client, journal = make(tmp_path, FakeApi("КФ: 1.05 / 12\nСолнце восходит по графику."))
+    run(bets, message(1, "ставка: солнце взойдёт"), message(2, "против", sender=PETYA, reply_to=101),
+        message(3, "не сбылось", reply_to=101))
+    assert "Угадали (кф 12.00, +11.00): Петя" in client.sent[-1][0] and "Мимо (−1.00): Вася" in client.sent[-1][0]
+    assert journal.bet_prophets(CHAT) == [(PETYA, "Петя", 1, 0, 11.0), (VASYA, "Вася", 0, 1, -1.0)]
+    assert format_prophets([(1, "Тима", 0, 0, 0.0)]) == "🔮 Пророки конторы"  # old points: no crash
 
 
 def test_a_vote_while_the_card_is_written(tmp_path):
@@ -356,7 +375,7 @@ def test_a_vote_while_the_card_is_written(tmp_path):
         await settle(bets)
 
     asyncio.run(scenario())
-    assert len(client.sent) == 1 and "❌ Против (1)" in client.sent[0][0]
+    assert len(client.sent) == 1 and "❌ Не сбудется · кф 4.00 · Петя" in client.sent[0][0]
 
 
 def test_a_failed_edit_reissues_the_card(tmp_path):
