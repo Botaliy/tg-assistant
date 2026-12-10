@@ -283,7 +283,7 @@ def test_an_old_card_is_reissued(tmp_path):
     journal.set_bet_card(1, 101, time.time() - 50 * 3600)
     run(bets, message(2, "за", sender=PETYA, reply_to=101))
     assert client.edits == [] and client.sent[-1][0].startswith("🧾 Купон №1 перевыпущен")
-    assert journal.get_bet(1).card_id == 102 and journal.bet_by_message(CHAT, 101).id == 1
+    assert journal.get_bet(1).card_id == 103 and journal.bet_by_message(CHAT, 101).id == 1
 
 
 def test_a_restart_keeps_bets(tmp_path):
@@ -375,7 +375,9 @@ def test_a_vote_while_the_card_is_written(tmp_path):
         await settle(bets)
 
     asyncio.run(scenario())
-    assert len(client.sent) == 1 and "❌ Не сбудется · кф 4.00 · Петя" in client.sent[0][0]
+    receipt, card = client.sent
+    assert "Петя — «не сбудется» по линии, которую контора вот-вот объявит" in receipt[0]
+    assert card[0].startswith("🎰") and "❌ Не сбудется · кф 4.00 · Петя" in card[0]
 
 
 def test_a_failed_edit_reissues_the_card(tmp_path):
@@ -387,14 +389,14 @@ def test_a_failed_edit_reissues_the_card(tmp_path):
 
     client.edit_message = refuse
     run(bets, message(2, "против", sender=PETYA, reply_to=1))
-    assert client.sent[-1][0].startswith("🧾 Купон №1 перевыпущен") and journal.get_bet(1).card_id == 102
+    assert client.sent[-1][0].startswith("🧾 Купон №1 перевыпущен") and journal.get_bet(1).card_id == 103
 
 
 def test_a_card_lost_to_a_restart_comes_out(tmp_path):
     bets, client, journal = make(tmp_path)
     journal.add_bet(CHAT, VASYA, "Вася", "Петя опоздает", "", 1)
     run(bets, message(2, "против", sender=PETYA, reply_to=1))
-    assert client.sent[-1][0].startswith("🎰") and journal.get_bet(1).card_id == 101
+    assert client.sent[-1][0].startswith("🎰") and journal.get_bet(1).card_id == 102
 
 
 def test_a_huge_number_is_not_a_bet_number(tmp_path):
@@ -408,3 +410,16 @@ def test_a_long_remark_is_cut_at_a_sentence():
     text = "Первая фраза. " * 30
     cut = trim_remark(text, 60)
     assert cut.endswith("фраза.") and len(cut) <= 60
+
+
+def test_a_vote_gets_a_receipt(tmp_path):
+    bets, client, journal = make(tmp_path, FakeApi("КФ: 1.10 / 7.00\nСправка."))
+    run(bets, message(1, "ставка: Тимофей напьётся"), message(2, "я за", sender=PETYA, reply_to=101))
+    assert client.sent[-1] == ("🧾 Ставка принята: Петя — «сбудется» по 1.10 (№1). Контора благодарит за доверие", 2)
+    run(bets, message(3, "против", sender=PETYA, reply_to=101))
+    assert client.sent[-1][0] == "🧾 Ставка изменена: Петя переобулся — теперь «не сбудется» по 7.00 (№1)"
+    run(bets, message(4, "за", reply_to=101))  # the author is in already
+    assert "уже в кассе" in client.sent[-1][0]
+    # Answering the receipt counts as answering the bet.
+    run(bets, message(5, "за", sender=TIMA, reply_to=102))
+    assert [v[1] for v in journal.bet_votes(1)] == ["Вася", "Петя", "Тимофей"]

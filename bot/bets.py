@@ -262,6 +262,17 @@ def format_card(bet: Bet, votes: list[tuple[int, str, bool, float | None]]) -> s
     return "\n".join(lines)
 
 
+def receipt(bet: Bet, name: str, side: bool, before: bool | None, changed: bool, priced: bool = True) -> str:
+    """The answer to a vote: the bookmaker's receipt (priced: the line is out)."""
+    outcome = "«сбудется»" if side else "«не сбудется»"
+    odds = odds_text(bet.odds[0 if side else 1]) if priced else "линии, которую контора вот-вот объявит"
+    if not changed:
+        return f"🧾 {name}, ваша ставка №{bet.number} на {outcome} по {odds} уже в кассе. Дважды не принимаем"
+    if before is not None:
+        return f"🧾 Ставка изменена: {name} переобулся — теперь {outcome} по {odds} (№{bet.number})"
+    return f"🧾 Ставка принята: {name} — {outcome} по {odds} (№{bet.number}). Контора благодарит за доверие"
+
+
 def format_result(bet: Bet, votes, remark: str, rejudged: bool = False) -> str:
     won = bet.status == "won"
     winners, losers = _names(votes, won), _names(votes, not won)
@@ -476,11 +487,17 @@ class Bets(Speaker):
         if sender is None:
             return
         name = name_of(sender)
-        if self.journal.vote_bet(bet.id, sender.id, name, side):
-            self._refresh(bet.id)
-            return
         if bet.status != "open" or bet.locked:
             await self.say(message.chat_id, f"🚪 Касса закрыта, {name}. Раньше надо было верить в людей", reply_to=message.id)
+            return
+        before = next((s for user_id, _, s, _ in self.journal.bet_votes(bet.id) if user_id == sender.id), None)
+        changed = self.journal.vote_bet(bet.id, sender.id, name, side)
+        bet = self.journal.get_bet(bet.id) or bet
+        if changed:
+            self._refresh(bet.id)
+        elif bet.status != "open" or bet.locked:
+            return  # closed in between
+        await self._say_about(message.chat_id, bet, receipt(bet, name, side, before, changed, bet.id not in self._creating), message.id)
 
     def _refresh(self, bet_id: int) -> None:
         if bet_id in self._refreshing:
