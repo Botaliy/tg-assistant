@@ -65,6 +65,25 @@ CREATE TABLE IF NOT EXISTS duel_pending (
     target_id INTEGER NOT NULL, target TEXT NOT NULL, weapon TEXT NOT NULL,
     message_id INTEGER NOT NULL, since REAL NOT NULL
 );
+CREATE TABLE IF NOT EXISTS bets (
+    id INTEGER PRIMARY KEY, chat_id INTEGER NOT NULL, number INTEGER NOT NULL, ts REAL NOT NULL,
+    author_id INTEGER NOT NULL, author TEXT NOT NULL, text TEXT NOT NULL,
+    stake TEXT NOT NULL DEFAULT '', remark TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'open', locked INTEGER NOT NULL DEFAULT 0,
+    closed_ts REAL, closed_by TEXT NOT NULL DEFAULT '', owner_judged INTEGER NOT NULL DEFAULT 0,
+    card_id INTEGER, card_ts REAL,
+    UNIQUE (chat_id, number)
+);
+CREATE INDEX IF NOT EXISTS bets_chat_status ON bets (chat_id, status);
+CREATE TABLE IF NOT EXISTS bet_votes (
+    bet_id INTEGER NOT NULL, user_id INTEGER NOT NULL, name TEXT NOT NULL,
+    side INTEGER NOT NULL, ts REAL NOT NULL, points REAL,
+    PRIMARY KEY (bet_id, user_id)
+);
+CREATE TABLE IF NOT EXISTS bet_messages (
+    chat_id INTEGER NOT NULL, message_id INTEGER NOT NULL, bet_id INTEGER NOT NULL,
+    PRIMARY KEY (chat_id, message_id)
+);
 CREATE TABLE IF NOT EXISTS meme_votes (
     token INTEGER NOT NULL, user_id INTEGER NOT NULL, score INTEGER, joke INTEGER NOT NULL DEFAULT 0,
     name TEXT NOT NULL DEFAULT '',
@@ -106,6 +125,39 @@ class Draft:
     text: str
     reply_to: int | None  # the message it answers, as a reply
     context: int  # how many messages it read
+
+
+@dataclass
+class Bet:
+    """A bet (bot.bets): "Тимофей напьётся на выходных", and who believes it."""
+
+    id: int
+    chat_id: int
+    number: int  # in its chat: "ставка №7"
+    ts: float
+    author_id: int
+    author: str
+    text: str
+    stake: str  # "сотку" in "ставлю сотку, что ..."
+    remark: str  # the bookmaker's comment
+    status: str  # open | won | lost | cancelled
+    locked: bool  # "ставки сделаны": no more votes
+    closed_ts: float | None
+    card_id: int | None  # the bet's card, the latest one
+    card_ts: float | None
+    owner_judged: bool  # I gave the verdict: only I can turn it over
+
+
+BET_COLUMNS = (
+    "id, chat_id, number, ts, author_id, author, text, stake, remark, status, locked, closed_ts, card_id, card_ts, "
+    "owner_judged"
+)
+
+
+def bet_odds(yes: int, no: int) -> tuple[float | None, float | None]:
+    """The tote's odds of each side: everyone's stakes split among the winners."""
+    total = yes + no
+    return (round(total / yes, 2) if yes else None, round(total / no, 2) if no else None)
 
 
 def claude_cost(model: str, usage: Usage) -> float | None:
@@ -593,6 +645,191 @@ class Journal:
                 break
             streak += 1
         return streak
+
+    # Bets (bot.bets).
+
+    def _bet(self, where: str, args: tuple) -> Bet | None:
+        row = self.db.execute(f"SELECT {BET_COLUMNS} FROM bets WHERE {where}", args).fetchone()
+        if row is None:
+            return None
+        bet = Bet(*row)
+        bet.locked, bet.owner_judged = bool(bet.locked), bool(bet.owner_judged)
+        return bet
+
+    def add_bet(
+        self, chat_id: int, author_id: int, author: str, text: str, stake: str, source_id: int,
+        ts: float | None = None,
+    ) -> Bet:
+        """A new bet with the next number in its chat; its author believes in it."""
+        ts = time.time() if ts is None else ts
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            (number,) = self.db.execute(
+                "SELECT COALESCE(MAX(number), 0) + 1 FROM bets WHERE chat_id = ?", (chat_id,),
+            ).fetchone()
+            bet_id = self.db.execute(
+                "INSERT INTO bets (chat_id, number, ts, author_id, author, text, stake) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (chat_id, number, ts, author_id, author, text, stake),
+            ).lastrowid
+            self.db.execute(
+                "INSERT INTO bet_votes (bet_id, user_id, name, side, ts) VALUES (?, ?, ?, 1, ?)",
+                (bet_id, author_id, author, ts),
+            )
+            self.db.execute(
+                "INSERT OR REPLACE INTO bet_messages (chat_id, message_id, bet_id) VALUES (?, ?, ?)",
+                (chat_id, source_id, bet_id),
+            )
+        return self.get_bet(bet_id)
+
+    def drop_bet(self, bet_id: int) -> None:
+        with self.db:
+            self.db.execute("BEGIN")
+            for table, column in (("bet_votes", "bet_id"), ("bet_messages", "bet_id"), ("bets", "id")):
+                self.db.execute(f"DELETE FROM {table} WHERE {column} = ?", (bet_id,))
+
+    def get_bet(self, bet_id: int) -> Bet | None:
+        return self._bet("id = ?", (bet_id,))
+
+    def bet_by_number(self, chat_id: int, number: int) -> Bet | None:
+        return self._bet("chat_id = ? AND number = ?", (chat_id, number))
+
+    def bet_by_message(self, chat_id: int, message_id: int) -> Bet | None:
+        """The bet a message belongs to: the bet itself or one of its cards."""
+        return self._bet(
+            "id = (SELECT bet_id FROM bet_messages WHERE chat_id = ? AND message_id = ?)", (chat_id, message_id),
+        )
+
+    def link_bet_message(self, chat_id: int, message_id: int, bet_id: int) -> None:
+        self.db.execute(
+            "INSERT OR REPLACE INTO bet_messages (chat_id, message_id, bet_id) VALUES (?, ?, ?)",
+            (chat_id, message_id, bet_id),
+        )
+
+    def set_bet_card(self, bet_id: int, message_id: int, ts: float) -> None:
+        """The bet's latest card: the one to edit."""
+        row = self.db.execute("SELECT chat_id FROM bets WHERE id = ?", (bet_id,)).fetchone()
+        if row is None:
+            return
+        self.db.execute("UPDATE bets SET card_id = ?, card_ts = ? WHERE id = ?", (message_id, ts, bet_id))
+        self.link_bet_message(row[0], message_id, bet_id)
+
+    def set_bet_remark(self, bet_id: int, remark: str) -> None:
+        self.db.execute("UPDATE bets SET remark = ? WHERE id = ?", (remark, bet_id))
+
+    def vote_bet(self, bet_id: int, user_id: int, name: str, side: bool) -> bool:
+        """False: the bet takes no votes (closed, locked) or the vote is the same."""
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            row = self.db.execute("SELECT status, locked FROM bets WHERE id = ?", (bet_id,)).fetchone()
+            if row is None or row[0] != "open" or row[1]:
+                return False
+            old = self.db.execute(
+                "SELECT side FROM bet_votes WHERE bet_id = ? AND user_id = ?", (bet_id, user_id),
+            ).fetchone()
+            if old is not None and bool(old[0]) == side:
+                return False
+            self.db.execute(
+                "INSERT OR REPLACE INTO bet_votes (bet_id, user_id, name, side, ts) VALUES (?, ?, ?, ?, ?)",
+                (bet_id, user_id, name, int(side), time.time()),
+            )
+        return True
+
+    def bet_votes(self, bet_id: int) -> list[tuple[int, str, bool, float | None]]:
+        """user id, name, side (True: believes), points once it's settled; in order."""
+        return [
+            (user_id, name, bool(side), points)
+            for user_id, name, side, points in self.db.execute(
+                "SELECT user_id, name, side, points FROM bet_votes WHERE bet_id = ? ORDER BY ts, rowid", (bet_id,),
+            )
+        ]
+
+    def lock_bet(self, bet_id: int) -> bool:
+        cursor = self.db.execute(
+            "UPDATE bets SET locked = 1 WHERE id = ? AND status = 'open' AND locked = 0", (bet_id,),
+        )
+        return cursor.rowcount > 0
+
+    def close_bet(
+        self, bet_id: int, status: str, closed_by: str, rejudge: bool = False, owner: bool = False,
+        ts: float | None = None,
+    ) -> bool:
+        """status: won, lost or cancelled. With rejudge, turns a settled bet
+        the other way (it keeps the day it was settled). False: nothing to
+        change (lost a race, the same verdict).
+
+        Only a bet both sides were in pays: the winners get the odds of their
+        side as points. A bet nobody argued with counts for nobody."""
+        ts = time.time() if ts is None else ts
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            if rejudge:
+                cursor = self.db.execute(
+                    "UPDATE bets SET status = ?, closed_by = ?, owner_judged = owner_judged OR ? "
+                    "WHERE id = ? AND status IN ('won', 'lost') AND status != ?",
+                    (status, closed_by, int(owner), bet_id, status),
+                )
+            else:
+                cursor = self.db.execute(
+                    "UPDATE bets SET status = ?, closed_ts = ?, closed_by = ?, owner_judged = ? "
+                    "WHERE id = ? AND status = 'open'",
+                    (status, ts, closed_by, int(owner), bet_id),
+                )
+            if cursor.rowcount == 0:
+                return False
+            if status == "cancelled":
+                self.db.execute("UPDATE bet_votes SET points = NULL WHERE bet_id = ?", (bet_id,))
+                return True
+            won = status == "won"
+            yes, no = self.db.execute(
+                "SELECT COALESCE(SUM(side), 0), COUNT(*) - COALESCE(SUM(side), 0) FROM bet_votes WHERE bet_id = ?",
+                (bet_id,),
+            ).fetchone()
+            if not yes or not no:
+                self.db.execute("UPDATE bet_votes SET points = NULL WHERE bet_id = ?", (bet_id,))
+                return True
+            odds = bet_odds(yes, no)[0 if won else 1] or 0.0
+            self.db.execute(
+                "UPDATE bet_votes SET points = CASE WHEN side = ? THEN ? ELSE 0 END WHERE bet_id = ?",
+                (int(won), odds, bet_id),
+            )
+        return True
+
+    def open_bets(self, chat_id: int, limit: int = 15) -> list[tuple[Bet, int, int]]:
+        """The chat's bets waiting for a verdict, the oldest first: the bet,
+        how many believe, how many don't."""
+        found = []
+        for (bet_id,) in self.db.execute(
+            "SELECT id FROM bets WHERE chat_id = ? AND status = 'open' ORDER BY number LIMIT ?", (chat_id, limit),
+        ).fetchall():
+            yes, no = self.db.execute(
+                "SELECT COALESCE(SUM(side), 0), COUNT(*) - COALESCE(SUM(side), 0) FROM bet_votes WHERE bet_id = ?",
+                (bet_id,),
+            ).fetchone()
+            found.append((self.get_bet(bet_id), yes, no))
+        return found
+
+    def bet_prophets(self, chat_id: int, since: float = 0.0) -> list[tuple[int, str, int, int, float]]:
+        """Who guessed the settled bets: user id, the latest name, right, wrong,
+        points; the most points first."""
+        rows = self.db.execute(
+            "SELECT v.user_id, "
+            "  (SELECT v2.name FROM bet_votes v2 JOIN bets b2 ON b2.id = v2.bet_id "
+            "   WHERE v2.user_id = v.user_id AND b2.chat_id = ? ORDER BY v2.ts DESC LIMIT 1), "
+            "  SUM(v.points > 0), SUM(v.points = 0), ROUND(SUM(v.points), 2) "
+            "FROM bet_votes v JOIN bets b ON b.id = v.bet_id "
+            "WHERE b.chat_id = ? AND b.status IN ('won', 'lost') AND b.closed_ts >= ? AND v.points IS NOT NULL "
+            "GROUP BY v.user_id",
+            (chat_id, chat_id, since),
+        ).fetchall()
+        return sorted(rows, key=lambda r: (-r[4], -r[2], r[1]))
+
+    def bet_counts(self, chat_id: int, since: float = 0.0) -> tuple[int, int]:
+        """Bets made since then, bets open now."""
+        made = self.db.execute("SELECT COUNT(*) FROM bets WHERE chat_id = ? AND ts >= ?", (chat_id, since)).fetchone()
+        waiting = self.db.execute(
+            "SELECT COUNT(*) FROM bets WHERE chat_id = ? AND status = 'open'", (chat_id,),
+        ).fetchone()
+        return made[0], waiting[0]
 
     def add_usage(
         self, model: str, kind: str, usage: Usage, cost: float, chat_id: int | None = None,

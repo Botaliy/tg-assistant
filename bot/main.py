@@ -12,6 +12,7 @@ from telethon.errors import RPCError
 
 from bot import commands, monitor, panel
 from bot import memes as memes_module
+from bot.bets import Bets
 from bot.coin import Coin
 from bot.commands import Answer, error
 from bot.config import Settings, get_settings
@@ -268,7 +269,7 @@ def setup_userbot(
     ai: "AiResponder | None", insults: "InsultFilter | None" = None,
     memes: MemeRatings | None = None, coin: Coin | None = None, games: list | None = None,
 ) -> None:
-    # The chat games (bot.quotes, bot.duel, bot.horoscope): each takes a
+    # The chat games (bot.quotes, bot.bets, bot.duel, bot.horoscope): each takes a
     # message meant for it and answers from my account.
     games = games or []
 
@@ -364,7 +365,7 @@ def setup_userbot(
             return  # "монетка, ...?" is for the coin, not the AI
         for game in games:
             if await game.on_message(event.message):
-                return  # "в фонд", "дуэль @...", "гороскоп": not for the AI
+                return  # "в фонд", "дуэль @...", "ставлю, что", "гороскоп": not for the AI
         if memes is not None:
             await memes.on_message(event.message)
         mention_id = event.id if event.mentioned else None
@@ -453,6 +454,9 @@ async def run() -> None:
         client, store, journal, Writer(api, settings.ai_filter_model, journal, "duel", 50, tz=tz), tz,
     )
     duels.restore()
+    bets = Bets(
+        client, store, journal, Writer(api, settings.ai_filter_model, journal, "bet", 50, tz=tz), tz,
+    )
     horoscope = Horoscope(
         client, store, journal,
         Writer(api, settings.horoscope_model, journal, "horoscope", settings.horoscope_daily_per_chat,
@@ -463,7 +467,7 @@ async def run() -> None:
         await notify(memes_module.NO_INLINE)
     setup_userbot(
         client, assistant, store, Cooldown(settings.reply_cooldown_seconds), notify, bot_me.id, ai, insults,
-        memes, coin, [quotes, duels, horoscope],
+        memes, coin, [quotes, bets, duels, horoscope],
     )
     assistant.ai = ai
     assistant.memes = memes

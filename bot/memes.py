@@ -219,12 +219,13 @@ def link(chat_id: int, msg_id: int) -> str:
 
 def games_week(journal: Journal, chat_id: int, since: float) -> list[str]:
     """The games' part of the weekly top: the quote of the week, the duelist
-    and the coward of the week."""
-    from bot.duel import week_awards  # they import this module
+    and the coward of the week, the prophet of the week."""
+    from bot.bets import week_awards as bet_awards  # they import this module
+    from bot.duel import week_awards
     from bot.quotes import quote_of_the_week
 
     quote = quote_of_the_week(journal, chat_id, since)
-    return ([quote] if quote else []) + week_awards(journal, chat_id, since)
+    return ([quote] if quote else []) + week_awards(journal, chat_id, since) + bet_awards(journal, chat_id, since)
 
 
 def format_top(journal: Journal, chat_id: int, now: float, joke: str = "") -> str:

@@ -1,4 +1,4 @@
-"""What the chat games (bot.quotes, bot.duel, bot.horoscope) share: sending
+"""What the chat games (bot.quotes, bot.duel, bot.bets, bot.horoscope) share: sending
 from my account without my handlers taking it for me writing, and calling
 Claude for a bit of text."""
 
@@ -10,7 +10,7 @@ from collections import deque
 from collections.abc import Awaitable, Callable
 
 from telethon import TelegramClient, types, utils
-from telethon.errors import RPCError
+from telethon.errors import MessageNotModifiedError, RPCError
 
 from bot.journal import Journal, Usage, claude_cost
 
@@ -128,11 +128,16 @@ class Speaker:
             log.warning("Can't send to %s: %s", chat_id, e)
         return sent
 
-    async def edit(self, chat_id: int, message, text: str, html: bool = False) -> None:
+    async def edit(self, chat_id: int, message, text: str, html: bool = False) -> bool:
+        """False: Telegram refused (the message is gone, too old, a flood wait)."""
         try:
             await self.client.edit_message(chat_id, message, text, parse_mode="html" if html else None)
+        except MessageNotModifiedError:
+            return True
         except (RPCError, ValueError) as e:
             log.warning("Can't edit %s in %s: %s", getattr(message, "id", message), chat_id, e)
+            return False
+        return True
 
 
 class Writer:
